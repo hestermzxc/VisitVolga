@@ -116,7 +116,19 @@ def parse_puppet21(url, today, log):
     return events
 
 
+def may_performances(url, today):
+    page = text(document(fetch(url)))
+    cost = re.search(r'СТОИМОСТЬ\s+(.*?)\s+МЕСТО', page, re.I)
+    dates = {}
+    pattern = r'(\d{1,2})\s+(' + '|'.join(MONTHS_GEN) + r')\s*/\s*[а-я]{2}\s+(\d{1,2}:\d{2})\s+Купить'
+    for day, month, clock in re.findall(pattern, page, re.I):
+        date = year_for(day, MONTHS_GEN.index(month.lower()) + 1, today)
+        dates.setdefault(date, []).append(clock)
+    return dates, cost[1].lower() if cost else ''
+
+
 def parse_maiteatr(url, today, log):
+    details = {}
     events = []
     dates = []
     local = False
@@ -144,9 +156,20 @@ def parse_maiteatr(url, today, log):
             # Общий список нескольких часов для нескольких дат не задаёт соответствия.
             if len(dates) > 1 and len(TIME.findall(clock)) > 1:
                 clock = ''
+            target = urljoin(url, link['href']) if link else url
+            if target != url and target not in details and any(d and d >= today for d in dates):
+                try:
+                    details[target] = may_performances(target, today)
+                except (OSError, ValueError) as error:
+                    log(f'  ! {target}: {error}')
+                    details[target] = ({}, '')
+            shows, cost = details.get(target, ({}, ''))
             for day in dates:
                 if day and day >= today:
-                    record = event(day, title, clock, '', urljoin(url, link['href']) if link else url, kind)
+                    listed = sorted(set(shows.get(day, ())), key=lambda t: tuple(map(int, t.split(':'))))
+                    record = event(day, title, ', '.join(listed) or clock, cost if listed else '', target, kind)
+                    if shows and not listed:
+                        record.update(session_priced=True, price_issue='дата есть в афише, уточните показ на странице спектакля')
                     record['sold_out'] = len(dates) == 1 and sold_out_notice(card.stripped_strings)
                     events.append(record)
     return events

@@ -149,6 +149,8 @@ def parse_rusdram(url, today, log):
                 ev.append(dict(d=d, times=[f'{int(tm.group(1))}.{tm.group(2)}'] if tm else [], title=title,
                                price=(price.replace('-', '–') + ' руб.') if re.search(r'\d', price) else '',
                                raw='|'.join(block[:8]), url=url, place='', kind='',
+                               session_place=next((re.sub(r'^место проведения[:\s]+', '', line, flags=re.I)
+                                                   for line in block if re.match(r'место проведения[:\s]+', line, re.I)), ''),
                                sold_out=sold_out_notice(block)))
             i = j
         else:

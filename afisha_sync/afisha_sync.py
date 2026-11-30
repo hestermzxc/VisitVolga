@@ -24,6 +24,7 @@ def load_config(path):
     rel = lambda p: os.path.normpath(os.path.join(base, p.strip()))
     cfg = dict(export=rel(root.findtext('export')), output=rel(root.findtext('output') or 'sverka'),
                sources=[], venues=[], theatres={}, vname={}, reject={}, force={}, ticket_holds={})
+    cfg['same_events'] = {e.attrib['secondary']: e.attrib['primary'] for e in root.findall('./decisions/same_event')}
     ticket_venue = ''
     for s in root.iter('source'):
         url = (s.get('url') or '').strip()
@@ -87,6 +88,8 @@ def main():
                     info = f"событий {len(ev)}, до {last.strftime('%d.%m.%Y')}" + (' (официальный — приоритет для совпавших показов)' if s['official'] else '')
                     priced_sessions = [e for e in ev if e.get('session_priced') and not e.get('sold_out')]
                     if priced_sessions:
+                        if any('фид Ticketland недоступен' in e.get('price_issue', '') for e in priced_sessions):
+                            info += '; фид Ticketland недоступен после повторной загрузки'
                         confirmed = sum(bool(e['price']) for e in priced_sessions)
                         info += f'; цены получены для {confirmed} из {len(priced_sessions)} сеансов'
         except Exception as e:
@@ -95,7 +98,7 @@ def main():
         sources_log.append((s['name'], info))
 
     log('\nСверка...')
-    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'])
+    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'], cfg['same_events'])
     out_dir = os.path.join(cfg['output'], f'sverka_{today.isoformat()}')
     summary = report.write(res, rows, header, cfg['reject'], cfg['force'], out_dir, sources_log)
     if summary['dup_xml']:

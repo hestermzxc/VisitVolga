@@ -29,6 +29,10 @@ def parse_dates(s):
         m2 = mon(r.group(4)); m1 = mon(r.group(2)) if r.group(2) else m2
         a, b = mkdate(r.group(1), m1), mkdate(r.group(3), m2)
         if a and b and a > b: a = a.replace(year=a.year - 1)  # «с 30 сентября по 14 декабря»
+        tail = re.match(r'\s*,\s*((?:\d{1,2}\s*(?:и|,)\s*)*\d{1,2}\s+' + MON_RE + ')', s[r.end():])
+        if tail and a and b:
+            extra, _, _ = parse_dates(tail[1])
+            return sorted(set(extra) | {a + dt.timedelta(days=i) for i in range((b - a).days + 1)}), None, None
         return [], a, b
     r = re.search(r'(\d{1,2})\s*-\s*(\d{1,2})\s+' + MON_RE, s)
     if r:
@@ -118,7 +122,7 @@ def sim(a, b):
     if ta and tb:
         small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
         hit = sum(1 for w in small if any(w == x or (min(len(w), len(x)) >= 4 and SequenceMatcher(None, w, x).ratio() >= 0.75) for x in big))
-        if hit == len(small) and (len(small) >= 2 or len(small[0]) >= 6): r = max(r, 0.9)
+        if hit == len(small) and (len(small) >= 2 or (len(small[0]) >= 6 and small[0] in big)): r = max(r, 0.9)
     return r
 
 
@@ -180,7 +184,7 @@ def official_name(title, kind):
 
 
 # ---------------------------------------------------------------- основной расчёт
-def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
+def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, same_events=None):
     """
     rows     — строки выгрузки сайта (csv.DictReader)
     a21      — dict(ann, theatre) от afisha21 или None
@@ -230,10 +234,11 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
                 if date == day and (url.rstrip('/') == page or
                                     (place and name and norm(place) == norm(venue) and core(name) in aliases))}
 
-    def in_official_schedule(code, place, dates, title):
+    def in_official_schedule(code, place, dates, title, times):
         venue = code or place
-        return bool(venue) and any(
-            sim(title, entry) >= 0.9 for d in dates for entry in official.get((venue, d), ())
+        return bool(venue and times) and all(
+            any(core(title) == core(entry) and time in clocks for entry, clocks in official.get((venue, day), ()))
+            for day in dates for time in times
         )
 
     # официальные сайты и прочие «структурные» источники
@@ -241,7 +246,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
         by_day = collections.OrderedDict()
         for e in g['events']:
             if e['d'] < TODAY or not e['title']: continue
-            group = by_day.setdefault((e['d'], e['title']), [])
+            group = by_day.setdefault((e['d'], e['title'], e.get('session_place', '')), [])
             held = hold_times(e['url'], g['code'] or g['place'] or e['place'], e['title'], e['d'])
             if not held.intersection(e['times']) or e.get('sold_out'):
                 group.append(e)
@@ -250,7 +255,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
             other_times = [t for t in e['times'] if t not in held]
             if other_times:
                 group.append(dict(e, times=other_times))
-        for (d, title), sessions in by_day.items():
+        for (d, title, session_place), sessions in by_day.items():
             remaining = [item for item in sessions if not (item.get('sold_out') or item.get('ticket_hold'))]
             e = (remaining or sessions)[0]
             times = sorted({time for item in sessions for time in item['times']}, key=lambda value: tuple(map(int, value.split('.'))))
@@ -273,20 +278,26 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
                 if not price:
                     reasons = sorted({item['price_issue'] for item in remaining if item.get('price_issue')})
                     flags.extend(reasons or ['цена не подтверждена для всех сеансов'])
-            place = g['place'] or e['place']
-            venue = g['code'] or place
+            code = '' if session_place else g['code']
+            place = session_place or g['place'] or e['place']
+            if session_place:
+                for pattern, mapped_code, mapped_place in venues:
+                    if re.fullmatch(pattern, session_place, re.I):
+                        code, place = mapped_code, mapped_place or session_place
+                        break
+            venue = code or place
             for time in excluded_times or ([''] if not remaining and not times else []):
                 slot = [item for item in sessions if not time or time in item['times']]
                 counter = sold_out_sessions if all(item.get('sold_out') for item in slot) else held_sessions
                 counter.add((venue, d, norm(title), time))
-            if g['official'] and (g['code'] or place):
-                official[(g['code'] or place, d)].append(title)
+            if g['official'] and venue:
+                official[(venue, d)].append((title, times))
             kind = e['kind'] if e['kind'].lower() in GENRE_OK | {'моноспектакль', 'мастер-класс'} else g['kind']
             updates = ' | '.join(f'{time}: {value} ({link})' if link else f'{time}: {value}'
                                  for time, (value, link) in session_prices.items() if value)
             cand.append(dict(src=g['name'], srcid=e['url'], dates=[d], d1=d, d2=d, times=times,
                              title=re.sub(r'\s*\((премьера|гастроли)\)', '', title, flags=re.I), sitename=official_name(title, kind),
-                             place=place, code=g['code'], p43='' if g['code'] else place,
+                             place=place, code=code, p43='' if code else place,
                              price=price, tags='театр', flags=flags, session_priced=session_priced,
                              session_prices=session_prices, session_issues=session_issues, excluded_times=excluded_times, excluded=not remaining,
                              raw=' | '.join(filter(None, [f"{d.strftime('%d.%m.%Y')} {', '.join(listed_times)}", e['raw'], updates]))))
@@ -303,8 +314,10 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
             name = re.sub(r'\s*\(\d+\+\)', '', t['title']).strip()
             parts = re.findall(r'"([^"]+)"', name)
             name = ' / '.join(parts) if parts else name.strip('"')
-            if in_official_schedule(code, p43, [d], name):
-                continue
+            if times:
+                times = [t for t in times if not in_official_schedule(code, p43, [d], name, [t])]
+                if not times:
+                    continue
             g = t['genre'].lower().split(' #')[0].strip()
             kind = g.capitalize() if g in GENRE_OK else 'Спектакль'
             if norm(name).split()[:1] == [kind.lower()]: kind = 'Спектакль'
@@ -354,20 +367,27 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
             what, name_flag = person_title(what.strip())
             if name_flag: flags.append(name_flag)
             elif what.startswith('«'): flags.append('проверить название: в источнике нет типа события (концерт, акция…)')
+            times = times_of(a['intro'])
             if v and dates:
-                dates = [d for d in dates if not in_official_schedule(v[1], v[2], [d], what)]
+                dates = [d for d in dates if not in_official_schedule(v[1], v[2], [d], what, times)]
                 if not dates:
                     continue
                 d1, d2 = dates[0], dates[-1]
                 if d2 < TODAY:
                     continue
-            times = times_of(a['intro'])
             rng = re.search(r'[Сс]\s*(\d{1,2})[:.](\d{2})\s*до', a['intro'])
-            if rng: times = [f'{int(rng.group(1))}.{rng.group(2)}']
+            hours = re.search(r'\bс\s*(\d{1,2}[:.]\d{2})\s+до\s+(\d{1,2}[:.]\d{2})(?:\s*\((кроме [^()]+)\))?', a['intro'], re.I)
+            closing = schedule = ''
+            if hours:
+                times = times_of(hours[1])
+                closing = times_of(hours[2])[0]
+                schedule = f'с {hours[1]} до {hours[2]}' + (f' ({hours[3]})' if hours[3] else '')
+            elif rng:
+                times = [f'{int(rng.group(1))}.{rng.group(2)}']
             price, swapped = fix_price(price_of(a['intro']))
             if swapped: flags.append('цена в источнике была перевёрнута — исправлено')
             cand.append(dict(src='afisha21: анонсы', srcid='https://afisha21.ru/go/' + a['id'], dates=dates, d1=d1, d2=d2,
-                             times=times, title=what, sitename=site_name(what), place=v[0] if v else '',
+                             times=times, closing=closing, hours=schedule, title=what, sitename=site_name(what), place=v[0] if v else '',
                              code=v[1] if v else '', p43=v[2] if v else '', price=price, tags=a['tags'], flags=flags, raw=full))
 
     # Запасной источник может назвать несколько дней и часов в одном анонсе.
@@ -413,6 +433,25 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
     if hold_days:
         cand = [part for c in cand for part in apply_fallback_holds(c)]
 
+    def slot(c):
+        return (c['code'] or c['p43'], tuple(c['dates']), c['d1'], c['d2'], tuple(c['times']))
+
+    same_events = same_events or {}
+    def external_id(c):
+        if '/go/' in c['srcid']:
+            return 'a21-' + c['srcid'].rsplit('/', 1)[-1]
+        return 'src-' + c['d1'].strftime('%d%m%Y') + '-' + slug(c['sitename'])[:40]
+
+    confirmed = {(c['srcid'], slot(c)): c for c in cand}
+    retained = []
+    for c in cand:
+        primary = confirmed.get((same_events.get(c['srcid']), slot(c)))
+        if primary is not None and c['times']:
+            primary.setdefault('aliases', []).append(c)
+        else:
+            retained.append(c)
+    cand = retained
+
     # ---- сопоставление
     def overlaps(c, s):
         if c['dates']: return any(s['d'] <= d <= s['d2'] for d in c['dates'])
@@ -454,20 +493,47 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
                 else:
                     c['ambiguous'] = other
 
+    xml_counts = collections.Counter(r['IE_XML_ID'] for r in rows)
+    active_xml = {s['r']['IE_XML_ID']: s for s in site}
     for c in cand:
         assign_match(c)
+        previous = []
+        for source in [c, *c.get('aliases', [])]:
+            external = external_id(source)
+            target = active_xml.get(external)
+            if (target and xml_counts[external] == 1 and overlaps(c, target) and same_venue(c, target)
+                    and (external.startswith('a21-') or core(source['sitename']) == core(target['name']))
+                    and target not in previous):
+                previous.append(target)
+        if previous:
+            c.update(match=previous[0] if len(previous) == 1 else None,
+                     ambiguous=previous if len(previous) > 1 else [], venue_conflict=None)
 
     structured = [c for c in cand if not c['src'].endswith('анонсы')]
     for c in cand:
         c['dup'] = c['src'].endswith('анонсы') and any(
-            t['d1'] in (c['dates'] or [c['d1']]) and sim(c['title'], t['title']) >= MATCH
-            and (not t.get('excluded') or (t['code'] or t['p43']) == (c['code'] or c['p43']))
+            bool(c['code'] or c['p43']) and slot(c) == slot(t) and bool(c['times']) and core(c['title']) == core(t['title'])
             for t in structured)
 
     # до какой даты источник покрывает площадку
     coverage = collections.defaultdict(lambda: dt.date(1900, 1, 1))
     for c in structured:
         if c['code']: coverage[c['code']] = max(coverage[c['code']], c['d1'])
+
+    def prop28(c):
+        t = c.get('hours') or ' и '.join(c['times'])
+        if c['dates']:
+            by_m = collections.OrderedDict()
+            for d in c['dates']: by_m.setdefault((d.year, d.month), []).append(str(d.day))
+            ds = ' и '.join((' и '.join(v) if len(v) <= 2 else ', '.join(v[:-1]) + ' и ' + v[-1]) + ' ' + MON_GEN[m] for (_, m), v in by_m.items())
+        else:
+            ds = f"с {c['d1'].day} {MON_GEN[c['d1'].month]} по {c['d2'].day} {MON_GEN[c['d2'].month]}"
+        return (ds + (' ' + t if t else '')).strip()
+
+    def fmt(d, t):
+        if not t: return d.strftime('%d.%m.%Y')
+        h, mi = t.split('.')
+        return f"{d.strftime('%d.%m.%Y')} {int(h):02d}:{mi}:00"
 
     def site_times(s): return sorted(set(times_of(s['r']['IP_PROP28'])))
 
@@ -569,13 +635,19 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
         if s['rec']: same += 1; continue
         notes = []
         st, ct = site_times(s), sorted(set(c['times']))
-        if not excluded_times and ct and st and ct != st: notes.append(('Время', ', '.join(st), ', '.join(ct)))
+        if (s['r']['IE_XML_ID'] == external_id(c) and c['src'].endswith('анонсы')
+                and (c.get('hours') or len(c['dates']) > 1)):
+            end = fmt(c['d2'], c.get('closing') or (c['times'][-1] if c['times'] else ''))
+            for field, label, value in [('IP_PROP28', 'Расписание', prop28(c)), ('IE_ACTIVE_TO', 'Конец расписания', end)]:
+                if s['r'][field] != value:
+                    notes.append((label, s['r'][field], value))
+        elif not c.get('hours') and not excluded_times and ct and st and ct != st: notes.append(('Время', ', '.join(st), ', '.join(ct)))
         sp_, cp = nums(s['r']['IP_PROP19']), nums(c['price'])
         if c.get('session_priced'):
             if not c['price'] or not same_ticket_price(s['r']['IP_PROP19'], c['price']):
                 reason = '; '.join(c['flags']) or 'не совпали дата, время или площадка сеанса'
                 notes.append(('Проверка цены', s['r']['IP_PROP19'], reason))
-        elif cp and sp_ and sorted(sp_) != sorted(cp):
+        elif cp and (not sp_ or sorted(sp_) != sorted(cp)):
             notes.append(('Цена', s['r']['IP_PROP19'], c['price']))
         if not notes: same += 1; continue
         key = (s['r']['IE_ID'], tuple(notes))
@@ -603,27 +675,12 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
         missing.append((s, reason))
 
     # ---- строки импорта для новых событий
-    def prop28(c):
-        t = ' и '.join(c['times'])
-        if c['dates']:
-            by_m = collections.OrderedDict()
-            for d in c['dates']: by_m.setdefault((d.year, d.month), []).append(str(d.day))
-            ds = ' и '.join((' и '.join(v) if len(v) <= 2 else ', '.join(v[:-1]) + ' и ' + v[-1]) + ' ' + MON_GEN[m] for (_, m), v in by_m.items())
-        else:
-            ds = f"с {c['d1'].day} {MON_GEN[c['d1'].month]} по {c['d2'].day} {MON_GEN[c['d2'].month]}"
-        return (ds + (' ' + t if t else '')).strip()
-
-    def fmt(d, t):
-        if not t: return d.strftime('%d.%m.%Y')
-        h, mi = t.split('.')
-        return f"{d.strftime('%d.%m.%Y')} {int(h):02d}:{mi}:00"
-
     imp = []
     for c in new:
         t0 = c['times'][0] if c['times'] else ''
-        t1 = c['times'][-1] if c['times'] else ''
+        t1 = c.get('closing') or (c['times'][-1] if c['times'] else '')
         afrom = fmt(c['d1'], t0)
-        ato = fmt(c['d2'], t1) if c['d2'] != c['d1'] else (fmt(c['d1'], t1) if len(c['times']) > 1 else '')
+        ato = fmt(c['d2'], t1) if c['d2'] != c['d1'] else (fmt(c['d1'], t1) if len(c['times']) > 1 or c.get('closing') else '')
         code = slug(c['sitename'])
         if code in codes_used: code = code + str(random.Random(code + afrom).randint(1000, 9999))
         codes_used.add(code)
@@ -644,6 +701,15 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
     cnt = collections.Counter(i['row']['IE_XML_ID'] for i in imp)
     for i in imp:
         if cnt[i['row']['IE_XML_ID']] > 1: i['row']['IE_XML_ID'] += '-' + i['row']['IE_CODE'][-6:]
+
+    safe = []
+    for item in imp:
+        xml = item['row']['IE_XML_ID']
+        if xml_counts[xml]:
+            skipped.append((item['row']['IE_NAME'], f'Внешний код {xml} уже есть в выгрузке — проверить сопоставление'))
+        else:
+            safe.append(item)
+    imp = safe
 
     return dict(
         same=same, skipped=skipped, sold_out=len(sold_out_sessions), ticket_holds=len(held_sessions),

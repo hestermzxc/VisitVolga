@@ -1,6 +1,7 @@
 """Цены, опубликованные билетными системами для отдельных сеансов."""
 from __future__ import annotations
 
+from http.client import IncompleteRead
 import datetime as dt
 import json
 import re
@@ -125,12 +126,17 @@ def add_ticketland_prices(records, log):
     requested = {scheduled_minute(record['d'], record['times'][0]) for record in sessions}
     if not requested:
         return
-    try:
-        request = Request(TICKETLAND_FEED, headers={'User-Agent': UA})
-        with urlopen(request, timeout=30) as stream:
-            prices = read_ticketland_feed(stream, requested)
-    except (OSError, ValueError, ET.ParseError) as error:
-        log(f'  ! не удалось получить фид цен Ticketland: {error}')
+    request = Request(TICKETLAND_FEED, headers={'User-Agent': UA})
+    for attempt in range(2):
+        try:
+            with urlopen(request, timeout=60) as stream:
+                if getattr(stream, 'status', 200) == 206:
+                    raise ValueError('получен неполный XML (HTTP 206)')
+                prices = read_ticketland_feed(stream, requested)
+            break
+        except (OSError, ValueError, ET.ParseError, IncompleteRead, StopIteration) as error:
+            log(f'  ! Ticketland, попытка {attempt + 1}: {error}')
+    else:
         for record in sessions:
             record['price_issue'] = 'цена не проверена: фид Ticketland недоступен'
         return

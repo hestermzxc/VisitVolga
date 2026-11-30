@@ -85,7 +85,7 @@
       <pattern>молодёжном пространстве «Х\.Б\.К»</pattern>
     </venue>
     <venue name="Рок-кафе SK bar" code="BJeXtnBm">
-      <pattern>рок-кафе «S[Kk] bar»</pattern>
+      <pattern>(?i:рок-кафе [«&quot;']SK[ -]bar[»&quot;'])</pattern>
     </venue>
     <venue name="Художественный музей" code="GJXfLlwn">
       <pattern>Художественном музее(?! Новочебоксарска)</pattern>
@@ -229,6 +229,7 @@
     </venue>
     <venue name="ДК «Химик»" place="ДК «Химик» (ул. Винокурова, 12)">
       <pattern>ДК «Химик»</pattern>
+      <pattern>ДК Химик г\. Новочебоксарск</pattern>
     </venue>
     <venue name="Цивильский районный ДК" place="Цивильский районный ДК (г. Цивильск, ул. П. Иванова, 1А)">
       <pattern>Цивильском ДК</pattern>
@@ -273,7 +274,7 @@
       <pattern>библиотеке им\. Трубиной(?: \(СЗР\))?</pattern>
     </venue>
     <venue name="ТРЦ «Каскад»" place="ТРЦ «Каскад» (б-р Президентский, 20)">
-      <pattern>ТРЦ \&#x27;Каскад\&#x27;</pattern>
+      <pattern>(?i:ТРЦ [«&quot;']Каскад[»&quot;'])</pattern>
     </venue>
     <venue name="Московская набережная" place="Московская набережная">
       <pattern>Московской набережной</pattern>
@@ -300,6 +301,9 @@
     Решения по прошедшим событиям можно удалять.
   -->
   <decisions>
+    <same_event primary="https://chfila.ru/bis-non-stop-kontsert-kamernogo-orkestra-igorya-lermana" secondary="https://afisha21.ru/go/327023"/>
+    <same_event primary="https://chfila.ru/mir-vstrechaet-rozhdestvo-kontsert-dmitriya-ribero-ferrejra" secondary="https://afisha21.ru/go/311260"/>
+    <same_event primary="https://chuvdram.ru/repertoire/muzikalnaya-gostinaya-marini-megel/" secondary="https://chuvdram.ru/repertoire/muzykalnaya-gostinaya-mariny-megel-rozhdestvenskij-konczert/"/>
     <!-- До подтверждения продажи в Ticketland. Указываются страница спектакля и точное местное время. -->
     <hold_ticket_session url="https://chuvdram.ru/repertoire/narspi/" title="Нарспи" start="2026-11-29T17:00"/>
     <!-- Виджет «Тёщи» сообщает, что билеты закончились. -->

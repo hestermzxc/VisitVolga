@@ -76,6 +76,35 @@ class ReconciliationTests(unittest.TestCase):
                 self.assertEqual(item['venue'], venue)
                 self.assertEqual(any('площадка не распознана' in note for note in item['flags']), not venue)
 
+    def test_failed_ticket_feed_preserves_800_rubles_on_repeat_import(self):
+        from ticket_prices import add_ticketland_prices
+        row = dict(card(), IP_PROP19='800 руб.')
+        show = session('14.00', '', ticketland=True, original_title=TITLE, session_priced=True)
+        with patch('ticket_prices.urlopen', side_effect=OSError('offline')) as fetch:
+            add_ticketland_prices([show], lambda message: None)
+        self.assertEqual(fetch.call_count, 2)
+        result = reconcile([row], [show])
+        self.assertFalse(result['new'])
+        self.assertFalse(updates(result, [row])[1])
+        self.assertEqual(row['IP_PROP19'], '800 руб.')
+
+    def test_source_ranges_exclusions_and_known_xml(self):
+        cfg = afisha_sync.load_config(SRC / 'config.xml')
+        def run(intro, rows=()):
+            ann = dict(id='42', title='В ТРЦ «Каскад» выставка «Кошки»', intro=intro, tags='')
+            return compare.run(rows, dict(theatre=[], ann=[ann]), [], cfg['venues'], {}, {}, TODAY)
+        item, = run('С 24 по 30 декабря, 3 и 4 января.')['new']
+        self.assertEqual(item['row']['IE_ACTIVE_TO'], '04.01.2027')
+        self.assertIn('3 и 4 января', item['row']['IP_PROP28'])
+        item, = run('С 1 по 13 декабря. С 11:00 до 20:00 (кроме вторника).')['new']
+        self.assertIn('кроме вторника', item['row']['IP_PROP28'])
+        self.assertEqual(item['row']['IE_ACTIVE_TO'], '13.12.2026 20:00:00')
+        old = dict(card(), IE_XML_ID='a21-42', IE_ACTIVE_FROM='01.01.2020')
+        self.assertFalse(run('С 1 по 13 декабря.', [old])['new'])
+
+    def test_generic_adjective_does_not_match_museum_to_standup(self):
+        self.assertLess(compare.sim('Стендап на чувашском', 'Музей чувашской вышивки. 3D-тур'), 0.9)
+
     def test_text_venues_only_update_the_matching_card(self):
         rows = [card('100', OTHER), card('101', '<b>Чувашский драмтеатр</b> (Красная пл.,&nbsp;7)')]
         source = [session('16.00', '800 руб.')]

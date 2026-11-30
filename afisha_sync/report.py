@@ -61,6 +61,8 @@ def build_updates(res, site, reject, force):
         for f, vals in fields.items():
             if f in conflict or f in ('Площадка', 'Проверка цены', 'Сопоставление') or (eid, f) in reject: continue
             new = next(iter(vals))
+            if f == 'Расписание': r['IP_PROP28'] = new
+            if f == 'Конец расписания': r['IE_ACTIVE_TO'] = new
             if f == 'Цена':
                 r['IP_PROP19'] = new
             if f == 'Время':

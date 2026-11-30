@@ -49,6 +49,33 @@ def updates(result, rows, force=None):
 
 
 class ReconciliationTests(unittest.TestCase):
+    def test_afisha21_venue_in_exhibition_and_film_titles(self):
+        cfg = afisha_sync.load_config(SRC / 'config.xml')
+        exhibition = 'Выставка «Красота чувашского узора»'
+        film = 'Благотворительный кинопоказ фильма «Здесь был Юра»'
+        museum = 'Музей краеведения и истории (ул. Винокурова, 42а)'
+        cinema = 'Кинотеатр «Мир Луксор» (пр-т Ленина, 23)'
+        for heading, title, venue in [
+            ('С 26 ноября по 30 декабря в Музее краеведения и истории Новочебоксрска ' + exhibition, exhibition, museum),
+            ('1 декабря в музее краеведения и истории Новочебоксарска ' + exhibition, exhibition, museum),
+            ('1 декабря в Музее краеведения Новочебоксарска ' + exhibition, exhibition, museum),
+            ("1 декабря " + film + " в кинозале 'Мир Луксор'", film, cinema),
+            ('1 декабря в кинотеатре «Мир-Луксор» ' + film, film, cinema),
+            ('1 декабря в Мир-Луксор ' + film, film, cinema),
+            ('1 декабря показ фильма «Мир Луксор»', 'Показ фильма «Мир Луксор»', ''),
+            ('1 декабря выставка в музее краеведения и истории другого города',
+             'Выставка в музее краеведения и истории другого города', ''),
+        ]:
+            with self.subTest(heading=heading):
+                ann = dict(id='17', title=heading, intro='', tags='')
+                result = compare.run([], dict(theatre=[], ann=[ann]), [], cfg['venues'], cfg['theatres'],
+                                     cfg['vname'], TODAY)
+                item, = result['new']
+                self.assertEqual(item['row']['IE_NAME'], title)
+                self.assertEqual(item['row']['IP_PROP43'], '[HTML]' + venue if venue else '')
+                self.assertEqual(item['venue'], venue)
+                self.assertEqual(any('площадка не распознана' in note for note in item['flags']), not venue)
+
     def test_text_venues_only_update_the_matching_card(self):
         rows = [card('100', OTHER), card('101', '<b>Чувашский драмтеатр</b> (Красная пл.,&nbsp;7)')]
         source = [session('16.00', '800 руб.')]

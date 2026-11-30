@@ -243,6 +243,7 @@ tr.flagged td{background:var(--warn)}
         <button type="button" id="undo-event" class="text-button" hidden>Сбросить правки карточки</button>
         <button type="button" id="cancel-edit" class="button secondary">Отмена</button>
         <button type="submit" class="button primary">Сохранить правки</button>
+        <button type="submit" id="confirm-schedule" class="button secondary" hidden>Подтвердить расписание</button>
       </div>
     </form>
   </dialog>
@@ -443,6 +444,14 @@ const previewData = (() => {
       + (hour ? ' ' + hour.padStart(2, '0') + ':' + minute + ':' + (second || '00') : '');
   }
 
+  function simpleSchedule(value) {
+    // Форматы из отчёта и CSV: «5 декабря 14.00», «5 декабря, 14:00».
+    const match = /^(\d{1,2})\s+([а-яё]+)(?:,?\s+(?:в\s+)?(\d{1,2})[:.](\d{2}))?$/iu.exec(value.trim());
+    if (!match || !monthsDate.includes(match[2].toLowerCase())) return '';
+    return Number(match[1]) + ' ' + match[2].toLowerCase()
+      + (match[3] ? ', ' + Number(match[3]) + ':' + match[4] : '');
+  }
+
   function editFields(event, values) {
     const changes = {};
     for (const key of Object.keys(editable)) {
@@ -465,15 +474,32 @@ const previewData = (() => {
         throw new Error('Окончание не может быть раньше начала.');
       }
     }
+    const schedule = simpleSchedule(event.whenValue);
     if (Object.hasOwn(changes, 'startValue') && !Object.hasOwn(changes, 'whenValue')
-        && (!event.whenValue || event.whenValue === dateText(event.startValue))) {
+        && (!event.whenValue || (schedule && schedule === simpleSchedule(dateText(event.startValue))))) {
       changes.whenValue = dateText(start);
     }
     for (const key of Object.keys(changes)) if (changes[key] === event[key]) delete changes[key];
     return changes;
   }
 
-  function applyChanges(event, changes) {
+  function scheduleIssue(base, changes, delta, previous, confirmed) {
+    if (!['startValue', 'endValue', 'whenValue'].some(key => Object.hasOwn(changes, key))) return '';
+    const when = changes.whenValue ?? base.whenValue;
+    if (!when) return '';
+    const displayed = simpleSchedule(when);
+    if (displayed) {
+      const actual = simpleSchedule(dateText(changes.startValue ?? base.startValue));
+      return displayed === actual ? '' : 'Исправьте дату и время на карточке, чтобы они совпадали с началом события.';
+    }
+    if (confirmed || Object.hasOwn(delta, 'whenValue')) return '';
+    if (Object.hasOwn(delta, 'startValue') || Object.hasOwn(delta, 'endValue')) {
+      return 'Сверьте расписание с новыми датами. Исправьте его или нажмите «Подтвердить расписание» в редакторе.';
+    }
+    return previous;
+  }
+
+  function applyChanges(event, changes, scheduleWarning) {
     if (!changes) return event;
     const next = {...event, ...changes};
     next.start = dateKey(next.startValue);
@@ -484,6 +510,7 @@ const previewData = (() => {
     }
     if (changes.title) next.category = categoryFor(next.title, next.categoryLabel || '') || next.category;
     if (changes.title && !event.title) next.flags = event.flags.filter(flag => flag !== 'В CSV не заполнено название события');
+    if (scheduleWarning) next.flags = [...next.flags, scheduleWarning];
     return next;
   }
 
@@ -637,7 +664,7 @@ const previewData = (() => {
     ['Читаем зимние сказки', '2026-12-12', '12 декабря, 12:00', 'Национальная библиотека Чувашии', 'Бесплатно', 'Детям']
   ].map(([title, start, when, venue, price, category]) => ({title, start, when, venue, price, category, flags: []}));
 
-  return {readCSV, readXLSX, joinEvents, monthLabel, editFields, applyChanges, writeCSV, demo};
+  return {readCSV, readXLSX, joinEvents, monthLabel, editFields, scheduleIssue, simpleSchedule, applyChanges, writeCSV, demo};
 })();
 if (typeof module !== 'undefined') module.exports = previewData;
 
@@ -738,16 +765,19 @@ function focusEvent(index, control) {
 }
 
 function openEditor(base, current, review) {
-  editTarget = {base, review};
+  editTarget = {base, current, review};
   for (const input of form.querySelectorAll('input')) input.value = current[input.name];
   get('editor-subtitle').textContent = base.title || 'Без названия';
   get('editor-error').hidden = true;
   get('undo-event').hidden = !review.edits.has(base.index);
+  get('confirm-schedule').hidden = !review.scheduleWarnings.has(base.index) || !!previewData.simpleSchedule(current.whenValue);
   editor.showModal();
 }
 
-function finishEdit(changes) {
+function finishEdit(changes, warning = '') {
   const {base, review} = editTarget;
+  if (warning) review.scheduleWarnings.set(base.index, warning);
+  else review.scheduleWarnings.delete(base.index);
   if (Object.keys(changes).length) review.edits.set(base.index, changes);
   else review.edits.delete(base.index);
   editor.close();
@@ -810,7 +840,7 @@ function updateView() {
   if (!skipped) state.showSkipped = false;
   const data = joined.events
     .filter(event => !review || review.skipped.has(event.index) === state.showSkipped)
-    .map(base => ({base, view: previewData.applyChanges(base, review?.edits.get(base.index))}));
+    .map(base => ({base, view: previewData.applyChanges(base, review?.edits.get(base.index), review?.scheduleWarnings.get(base.index))}));
   const warnings = data.filter(item => item.view.flags.length).length;
   const months = [...new Set(data.flatMap(item => monthKeys(item.view)))].sort();
   get('review-bar').hidden = !review;
@@ -818,8 +848,12 @@ function updateView() {
     ? 'Изменено: ' + review.edits.size + ' · Пропущено: ' + skipped : '';
   get('review-hint').textContent = csv ? 'Правки и пропуски сохраняются в скачанном CSV.'
     : 'Правки видны в этой вкладке. Для выгрузки загрузите исходный CSV.';
+  const checkSchedule = review && [...review.scheduleWarnings.keys()].some(index => !review.skipped.has(index));
+  if (checkSchedule) {
+    get('review-hint').textContent = 'Чтобы скачать CSV, проверьте расписание в отмеченных карточках или пропустите их.';
+  }
   get('download-csv').hidden = !csv;
-  get('download-csv').disabled = !!csv && skipped >= csv.length;
+  get('download-csv').disabled = !!csv && (skipped >= csv.length || checkSchedule);
   get('skipped-view').hidden = !skipped;
   get('skipped-view').textContent = state.showSkipped ? 'Вернуться к списку' : 'Пропущенные (' + skipped + ')';
   get('skipped-view').setAttribute('aria-pressed', String(state.showSkipped));
@@ -880,10 +914,10 @@ async function openFile(file, type) {
     const parsed = type === 'csv' ? previewData.readCSV(buffer) : await previewData.readXLSX(buffer, window.ExcelJS);
     if (request !== latestLoad[type]) return;
     if (type === 'csv') {
-      state.csv = {...parsed, name: file.name, edits: new Map(), skipped: new Set()};
+      state.csv = {...parsed, name: file.name, edits: new Map(), skipped: new Set(), scheduleWarnings: new Map()};
       get('csv-status').textContent = file.name + ' · ' + parsed.events.length + ' событий';
     } else {
-      state.report = {data: parsed, edits: new Map(), skipped: new Set()};
+      state.report = {data: parsed, edits: new Map(), skipped: new Set(), scheduleWarnings: new Map()};
       get('xlsx-status').textContent = file.name;
       state.showChanges = !parsed.events.length;
     }
@@ -981,7 +1015,13 @@ form.addEventListener('submit', event => {
   event.preventDefault();
   if (!editTarget) return;
   try {
-    finishEdit(previewData.editFields(editTarget.base, Object.fromEntries(new FormData(form))));
+    const {base, current, review} = editTarget;
+    const delta = previewData.editFields(current, Object.fromEntries(new FormData(form)));
+    const changes = {...review.edits.get(base.index), ...delta};
+    for (const key of Object.keys(changes)) if (changes[key] === base[key]) delete changes[key];
+    const warning = previewData.scheduleIssue(base, changes, delta, review.scheduleWarnings.get(base.index),
+      event.submitter === get('confirm-schedule'));
+    finishEdit(changes, warning);
   } catch (error) {
     const message = get('editor-error');
     message.textContent = error.message;

@@ -23,11 +23,15 @@ def load_config(path):
     base = os.path.dirname(os.path.abspath(path))
     rel = lambda p: os.path.normpath(os.path.join(base, p.strip()))
     cfg = dict(export=rel(root.findtext('export')), output=rel(root.findtext('output') or 'sverka'),
-               sources=[], venues=[], theatres={}, vname={}, reject={}, force={}, ticket_holds=set())
+               sources=[], venues=[], theatres={}, vname={}, reject={}, force={}, ticket_holds={})
+    ticket_venue = ''
     for s in root.iter('source'):
         url = (s.get('url') or '').strip()
+        source_type = s.get('type') or parsers.detect_type(url)
+        if source_type == 'chuvdram':
+            ticket_venue = s.get('venue') or s.get('place', '')
         if not url or s.get('enabled', 'true').lower() == 'false': continue
-        cfg['sources'].append(dict(url=url, type=s.get('type') or parsers.detect_type(url), months=int(s.get('months', 4)),
+        cfg['sources'].append(dict(url=url, type=source_type, months=int(s.get('months', 4)),
                                    name=s.get('name') or url, code=s.get('venue', ''), place=s.get('place', ''),
                                    official=s.get('official', 'false').lower() == 'true', kind=s.get('kind', 'Спектакль')))
     for v in root.iter('venue'):
@@ -43,7 +47,8 @@ def load_config(path):
         cfg['force'][f.get('id')] = ({x.get('name'): (x.text or '').strip() for x in f.findall('field')}, f.get('reason', ''))
     for hold in root.findall('./decisions/hold_ticket_session'):
         start = dt.datetime.fromisoformat(hold.attrib['start'])
-        cfg['ticket_holds'].add((hold.attrib['url'].rstrip('/'), start.date(), f'{start.hour}.{start.minute:02d}'))
+        key = (hold.attrib['url'].rstrip('/'), start.date(), f'{start.hour}.{start.minute:02d}')
+        cfg['ticket_holds'][key] = (ticket_venue, hold.get('title', ''))
     return cfg
 
 
@@ -63,6 +68,11 @@ def main():
             if s['type'] == 'afisha21':
                 a21 = parsers.parse_afisha21(s['url'], s['months'], today, log)
                 info = f"анонсов {len(a21['ann'])}, театральных показов {len(a21['theatre'])}"
+                failures = a21.get('failed_pages', [])
+                if failures:
+                    total = a21['page_count']
+                    status = 'источник недоступен' if len(failures) == total else 'загружен частично'
+                    info = f"{status}. Ошибок загрузки {len(failures)} из {total}. {info}. " + ' | '.join(failures)
             else:
                 fn = (parsers.parse_rusdram if s['type'] == 'rusdram21'
                       else THEATRE_PARSERS.get(s['type'], parsers.parse_jsonld))
@@ -72,12 +82,6 @@ def main():
                             'или для этого сайта нужен отдельный парсер')
                     log('  ! ' + info)
                 else:
-                    if s['type'] == 'chuvdram':
-                        for event in ev:
-                            if len(event['times']) == 1 and not event.get('price_url'):
-                                key = (event['url'].rstrip('/'), event['d'], event['times'][0])
-                                if key in cfg['ticket_holds']:
-                                    event['ticket_hold'] = True
                     generic.append(dict(s, events=ev))
                     last = max(e['d'] for e in ev)
                     info = f"событий {len(ev)}, до {last.strftime('%d.%m.%Y')}" + (' (официальный — приоритет для совпавших показов)' if s['official'] else '')
@@ -91,7 +95,7 @@ def main():
         sources_log.append((s['name'], info))
 
     log('\nСверка...')
-    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today)
+    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'])
     out_dir = os.path.join(cfg['output'], f'sverka_{today.isoformat()}')
     summary = report.write(res, rows, header, cfg['reject'], cfg['force'], out_dir, sources_log)
     if summary['dup_xml']:

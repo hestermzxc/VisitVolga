@@ -32,7 +32,7 @@ def build_updates(res, site, reject, force):
     by_id = collections.OrderedDict()
     for c in res['changes']: by_id.setdefault(c['id'], []).append(c)
     for eid in force:
-        if eid in site and eid not in by_id:
+        if eid in site and eid not in by_id and any(site[eid].get(k, '') != v for k, v in force[eid][0].items()):
             by_id[eid] = [dict(id=eid, name=site[eid]['IE_NAME'], date=site[eid]['IE_ACTIVE_FROM'][:10], notes=[], src='', raw='')]
     ch_rows, upd = [], []
     for eid, lst in by_id.items():
@@ -44,23 +44,25 @@ def build_updates(res, site, reject, force):
         forced, why = force.get(eid, ({}, ''))
         for c in lst:
             for f, old, new in c['notes']:
-                if f == 'Проверка цены': dec = 'цена не меняется — проверить сеанс'
+                if f == 'Сопоставление': dec = 'несколько подходящих карточек — проверить вручную'
+                elif f == 'Проверка цены': dec = 'цена не меняется — проверить сеанс'
                 elif (eid, f) in reject: dec = 'не применяется: ' + reject[(eid, f)]
                 elif forced and (f == 'Площадка' or f in conflict or (f == 'Цена' and 'IP_PROP19' in forced)):
-                    dec = 'заменено ручным решением (см. строку «проверено вручную»)'
+                    dec = 'применяется ручное решение из config.xml'
                 elif f == 'Площадка': dec = 'площадка отличается — проверить и добавить решение в config.xml'
                 elif f in conflict: dec = 'источники расходятся — не применяется (добавьте решение в config.xml)'
                 else: dec = 'будет обновлено'
                 ch_rows.append([int(eid), c['name'], c['date'], f, old, new, dec, c['src'], c['raw']])
         for k, v in forced.items():
+            if site[eid].get(k, '') == v: continue
             ch_rows.append([int(eid), site[eid]['IE_NAME'], site[eid]['IE_ACTIVE_FROM'][:10], FIELD_RU.get(k, k), site[eid].get(k, ''), v,
                             'проверено вручную: ' + why, '', ''])
-        r = dict(site[eid]); changed = False
+        r = dict(site[eid])
         for f, vals in fields.items():
-            if f in conflict or f in ('Площадка', 'Проверка цены') or (eid, f) in reject: continue
+            if f in conflict or f in ('Площадка', 'Проверка цены', 'Сопоставление') or (eid, f) in reject: continue
             new = next(iter(vals))
             if f == 'Цена':
-                r['IP_PROP19'] = new; changed = True
+                r['IP_PROP19'] = new
             if f == 'Время':
                 times = [t.strip() for t in new.split(',')]
                 r['IP_PROP28'] = re.sub(r'\d{1,2}\.\d{2}(?:\s*и\s*\d{1,2}\.\d{2})*', ' и '.join(times), r['IP_PROP28'], count=1)
@@ -69,10 +71,8 @@ def build_updates(res, site, reject, force):
                 if r['IE_ACTIVE_TO']:
                     h, m = times[-1].split('.')
                     r['IE_ACTIVE_TO'] = f"{r['IE_ACTIVE_TO'].split()[0]} {int(h):02d}:{m}:00"
-                changed = True
-        if forced:
-            r.update(forced); changed = True
-        if changed: upd.append(r)
+        r.update(forced)
+        if r != site[eid]: upd.append(r)
     return ch_rows, upd
 
 

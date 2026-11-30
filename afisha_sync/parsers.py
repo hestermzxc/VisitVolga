@@ -79,11 +79,13 @@ def parse_afisha21(url, months, today, log):
     """Анонсы (главная + /go/?date=YYYY-MM) и театральная таблица (/teatr/?date=YYYY-MM)."""
     base = '{0.scheme}://{0.netloc}'.format(urlparse(url))
     ann, th = {}, []
+    failed_pages = []
     pages = [url] + [f'{base}/go/?date={y}-{m:02d}' for y, m in month_list(today, months)]
     for p in pages:
         try:
             h = fetch(p)
         except Exception as e:
+            failed_pages.append(f'{p}: {e}')
             log(f'  ! не загрузилось {p}: {e}'); continue
         n0 = len(ann)
         for body in h.split("<div class='newsoneline'")[1:]:
@@ -99,6 +101,7 @@ def parse_afisha21(url, months, today, log):
         try:
             h = fetch(p)
         except Exception as e:
+            failed_pages.append(f'{p}: {e}')
             log(f'  ! не загрузилось {p}: {e}'); continue
         h1 = re.search(r'<h1>([^<]*)', h)
         if not h1 or MONTHS_NOM[m - 1] not in h1.group(1).lower() or str(y) not in h1.group(1):
@@ -121,7 +124,7 @@ def parse_afisha21(url, months, today, log):
                            place=sp(txt(place.group(1))) if place else '',
                            price=sp(txt(price.group(1))) if price else ''))
         log(f'  {p}: показов {len(th) - n0}')
-    return dict(ann=list(ann.values()), theatre=th)
+    return dict(ann=list(ann.values()), theatre=th, failed_pages=failed_pages, page_count=len(pages) + months)
 
 
 # ---------------------------------------------------------------- rusdram21.ru

@@ -1,5 +1,6 @@
 """Сопоставление афиши сайта (выгрузка CSV из Битрикса) с событиями из источников."""
 import re, random, datetime as dt, collections
+from html import unescape
 from decimal import Decimal
 from difflib import SequenceMatcher
 from parsers import year_for
@@ -179,7 +180,7 @@ def official_name(title, kind):
 
 
 # ---------------------------------------------------------------- основной расчёт
-def run(rows, a21, generic, venues, theatres, vname, today):
+def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None):
     """
     rows     — строки выгрузки сайта (csv.DictReader)
     a21      — dict(ann, theatre) от afisha21 или None
@@ -210,6 +211,25 @@ def run(rows, a21, generic, venues, theatres, vname, today):
     sold_out_sessions, held_sessions = set(), set()
     official = collections.defaultdict(list)
 
+    # Только подтверждение продажи в билетной системе снимает правило при этой сверке.
+    active_holds = dict(ticket_holds or {})
+    for source in generic:
+        if source.get('type') == 'chuvdram':
+            for event in source['events']:
+                if event.get('price') and event.get('price_url') and not event.get('sold_out'):
+                    for time in event['times']:
+                        active_holds.pop((event['url'].rstrip('/'), event['d'], time), None)
+
+    def hold_times(url, venue, title, day):
+        if not active_holds:
+            return set()
+        aliases = {core(alias) for alias in title.split('/')} | {core(title)}
+        aliases.update(name.split(' ', 1)[1] for name in tuple(aliases)
+                       if ' ' in name and name.split(' ', 1)[0] in GENRE_OK | {'спектакль'})
+        return {time for (page, date, time), (place, name) in active_holds.items()
+                if date == day and (url.rstrip('/') == page or
+                                    (place and name and norm(place) == norm(venue) and core(name) in aliases))}
+
     def in_official_schedule(code, place, dates, title):
         venue = code or place
         return bool(venue) and any(
@@ -221,7 +241,15 @@ def run(rows, a21, generic, venues, theatres, vname, today):
         by_day = collections.OrderedDict()
         for e in g['events']:
             if e['d'] < TODAY or not e['title']: continue
-            by_day.setdefault((e['d'], e['title']), []).append(e)
+            group = by_day.setdefault((e['d'], e['title']), [])
+            held = hold_times(e['url'], g['code'] or g['place'] or e['place'], e['title'], e['d'])
+            if not held.intersection(e['times']) or e.get('sold_out'):
+                group.append(e)
+                continue
+            group.append(dict(e, times=[t for t in e['times'] if t in held], ticket_hold=True))
+            other_times = [t for t in e['times'] if t not in held]
+            if other_times:
+                group.append(dict(e, times=other_times))
         for (d, title), sessions in by_day.items():
             remaining = [item for item in sessions if not (item.get('sold_out') or item.get('ticket_hold'))]
             e = (remaining or sessions)[0]
@@ -232,9 +260,10 @@ def run(rows, a21, generic, venues, theatres, vname, today):
             price, swapped = fix_price(e['price'])
             flags = ['цена в источнике была перевёрнута — исправлено'] if swapped else []
             session_priced = any(item.get('session_priced') for item in sessions)
-            session_prices = {}
+            session_prices, session_issues = {}, {}
             for time in listed_times if session_priced else ():
                 priced = [item for item in remaining if time in item['times']]
+                session_issues[time] = {item['price_issue'] for item in priced if item.get('price_issue')}
                 values = {fix_price(item['price'])[0] for item in priced}
                 value = next(iter(values)) if len(values) == 1 else ''
                 sources = {item.get('price_url') or item['url'] for item in priced if item['price']}
@@ -259,7 +288,7 @@ def run(rows, a21, generic, venues, theatres, vname, today):
                              title=re.sub(r'\s*\((премьера|гастроли)\)', '', title, flags=re.I), sitename=official_name(title, kind),
                              place=place, code=g['code'], p43='' if g['code'] else place,
                              price=price, tags='театр', flags=flags, session_priced=session_priced,
-                             session_prices=session_prices, excluded_times=excluded_times, excluded=not remaining,
+                             session_prices=session_prices, session_issues=session_issues, excluded_times=excluded_times, excluded=not remaining,
                              raw=' | '.join(filter(None, [f"{d.strftime('%d.%m.%Y')} {', '.join(listed_times)}", e['raw'], updates]))))
 
     if a21:
@@ -267,8 +296,10 @@ def run(rows, a21, generic, venues, theatres, vname, today):
         for t in a21['theatre']:
             d = t['date']
             code, p43 = theatres.get(t['place'], ('', t['place']))
-            if d < TODAY or (d, t['title'], t['place']) in seen_th: continue
-            seen_th.add((d, t['title'], t['place']))
+            times = times_of(t['times'])
+            key = (d, t['title'], t['place'], tuple(times))
+            if d < TODAY or key in seen_th: continue
+            seen_th.add(key)
             name = re.sub(r'\s*\(\d+\+\)', '', t['title']).strip()
             parts = re.findall(r'"([^"]+)"', name)
             name = ' / '.join(parts) if parts else name.strip('"')
@@ -279,7 +310,7 @@ def run(rows, a21, generic, venues, theatres, vname, today):
             if norm(name).split()[:1] == [kind.lower()]: kind = 'Спектакль'
             price, swapped = fix_price(t['price'].replace('-', '–'))
             cand.append(dict(src='afisha21: театры', srcid=t['url'], dates=[d], d1=d, d2=d,
-                             times=[x.strip().replace(':', '.') for x in t['times'].split(',') if x.strip()],
+                             times=times,
                              title=name, sitename=f'{kind} «{name}»', place=t['place'], code=code, p43=p43, price=price,
                              tags='театр', flags=['цена в источнике была перевёрнута — исправлено'] if swapped else [],
                              raw=f"{d.strftime('%d.%m.%Y')} {t['times']} | {t['title']} | {t['genre']} | {t['place']} | {t['price']}"))
@@ -339,27 +370,92 @@ def run(rows, a21, generic, venues, theatres, vname, today):
                              times=times, title=what, sitename=site_name(what), place=v[0] if v else '',
                              code=v[1] if v else '', p43=v[2] if v else '', price=price, tags=a['tags'], flags=flags, raw=full))
 
+    # Запасной источник может назвать несколько дней и часов в одном анонсе.
+    # Отсекаем только конкретные часы на датах из правила.
+    def apply_fallback_holds(c):
+        if not c['src'].startswith('afisha21:'):
+            return [c]
+        blocked = {}
+        for day in hold_days:
+            if not c['d1'] <= day <= c['d2'] or (c['dates'] and day not in c['dates']):
+                continue
+            venue = c['code'] or c['p43']
+            times = hold_times(c['srcid'], venue, c['title'], day).intersection(c['times'])
+            if times:
+                blocked[day] = times
+                held_sessions.update((venue, day, norm(c['title']), t) for t in times)
+        if not blocked:
+            return [c]
+        parts = []
+        if c['dates']:
+            groups = collections.defaultdict(list)
+            for day in c['dates']:
+                clocks = tuple(t for t in c['times'] if t not in blocked.get(day, ()))
+                if clocks:
+                    groups[clocks].append(day)
+            for clocks, days in groups.items():
+                parts.append(dict(c, dates=days, d1=days[0], d2=days[-1], times=list(clocks)))
+        else:
+            first = c['d1']
+            one_day = dt.timedelta(days=1)
+            for day in sorted(blocked):
+                if first < day:
+                    parts.append(dict(c, d1=first, d2=day - one_day))
+                clocks = [t for t in c['times'] if t not in blocked[day]]
+                if clocks:
+                    parts.append(dict(c, dates=[day], d1=day, d2=day, times=clocks))
+                first = day + one_day
+            if first <= c['d2']:
+                parts.append(dict(c, d1=first))
+        return parts
+
+    hold_days = {day for _, day, _ in active_holds if day >= TODAY}
+    if hold_days:
+        cand = [part for c in cand for part in apply_fallback_holds(c)]
+
     # ---- сопоставление
     def overlaps(c, s):
         if c['dates']: return any(s['d'] <= d <= s['d2'] for d in c['dates'])
         return c['d1'] <= s['d2'] and s['d'] <= c['d2']
 
-    def best_match(c, venue_strict=True, excluded_ids=()):
-        best, bs = None, 0
+    def site_place(s):
+        return unescape(re.sub(r'<[^>]+>', ' ', s['r']['IP_PROP43'].removeprefix('[HTML]'))).strip()
+
+    def same_venue(c, s):
+        code = s['r']['IP_PROP17']
+        if c['code'] and code:
+            return c['code'] == code
+        left = c['p43'] or vname.get(c['code'], '')
+        right = site_place(s) or vname.get(code, '')
+        return bool(left and right) and norm(left) == norm(right)
+
+    def best_matches(c, venue_strict=True, excluded_ids=()):
+        best, score = [], MATCH
         for s in site:
             if s['r']['IE_ID'] in excluded_ids or not overlaps(c, s): continue
-            sc = s['r']['IP_PROP17']
-            if venue_strict and c['code'] and sc and sc != c['code']: continue
-            v = sim(c['sitename'], s['name'])
-            if v > bs: best, bs = s, v
-        return (best, bs) if bs >= MATCH else (None, bs)
+            if venue_strict and not same_venue(c, s): continue
+            value = sim(c['sitename'], s['name'])
+            if value > score:
+                best, score = [s], value
+            elif value == score:
+                best.append(s)
+        return best, score
+
+    def assign_match(c, excluded_ids=()):
+        candidates, _ = best_matches(c, excluded_ids=excluded_ids)
+        c['match'] = candidates[0] if len(candidates) == 1 else None
+        c['ambiguous'] = candidates if len(candidates) > 1 else []
+        c['venue_conflict'] = None
+        if not candidates:
+            other, score = best_matches(c, venue_strict=False, excluded_ids=excluded_ids)
+            if other and score >= 0.9:
+                if len(other) == 1:
+                    c['venue_conflict'] = other[0]
+                else:
+                    c['ambiguous'] = other
 
     for c in cand:
-        c['match'], _ = best_match(c)
-        c['venue_conflict'] = None
-        if not c['match']:
-            s, v = best_match(c, venue_strict=False)
-            if s and v >= 0.9: c['venue_conflict'] = s
+        assign_match(c)
 
     structured = [c for c in cand if not c['src'].endswith('анонсы')]
     for c in cand:
@@ -383,20 +479,15 @@ def run(rows, a21, generic, venues, theatres, vname, today):
             return set()
         return listed or initial
 
-    def matching_ticket_cards(c):
+    def matching_ticket_cards(c, allow_partial=False):
         matches = []
         for s in site:
             if s['rec'] or s['d'] != c['d1'] or s['d2'] != c['d1']:
                 continue
-            venue = s['r']['IP_PROP17']
-            place = s['r']['IP_PROP43'].replace('[HTML]', '')
-            same_venue = c['code'] == venue if c['code'] else (
-                not venue and bool(c['p43']) and norm(c['p43']) == norm(place)
-            )
-            if not same_venue or sim(c['sitename'], s['name']) < 0.9:
+            if not same_venue(c, s) or sim(c['sitename'], s['name']) < 0.9:
                 continue
             times = ticket_card_times(s)
-            if times and times.issubset(c['times']):
+            if times and (times.issubset(c['times']) or (allow_partial and times.intersection(c['times']))):
                 matches.append((s, times))
         return matches
 
@@ -420,12 +511,12 @@ def run(rows, a21, generic, venues, theatres, vname, today):
             ticket_matches.update(s['r']['IE_ID'] for s, _ in matching_ticket_cards(c))
             c['venue_conflict'] = None
             continue
-        targets = matching_ticket_cards(c) if c.get('session_priced') or excluded_times else []
+        targets = matching_ticket_cards(c, allow_partial=c.get('session_priced')) if c.get('session_priced') or excluded_times else []
         if excluded_times:
             excluded = {s['r']['IE_ID'] for s, times in targets if times <= excluded_times}
             ticket_matches.update(excluded)
             if c['match'] and c['match']['r']['IE_ID'] in excluded:
-                c['match'], _ = best_match(c, excluded_ids=excluded)
+                assign_match(c, excluded_ids=excluded)
             targets = [(s, times - excluded_times) for s, times in targets if times - excluded_times]
         if c.get('session_priced'):
             if targets:
@@ -434,8 +525,10 @@ def run(rows, a21, generic, venues, theatres, vname, today):
                 for target, times in targets:
                     ticket_matches.add(target['r']['IE_ID'])
                     old_price = target['r']['IP_PROP19']
-                    price = combined_session_price([c['session_prices'][time][0] for time in times])
-                    if any(used_times[time] > 1 for time in times):
+                    price = combined_session_price([c['session_prices'].get(time, ('', ''))[0] for time in times])
+                    if not times.issubset(c['session_prices']):
+                        notes = [('Проверка цены', old_price, 'не все сеансы карточки найдены в источнике')]
+                    elif any(used_times[time] > 1 for time in times):
                         notes = [('Проверка цены', old_price, 'несколько карточек Битрикса для одного сеанса')]
                     elif not price:
                         notes = [('Проверка цены', old_price, '; '.join(c['flags']) or 'цена сеанса не подтверждена')]
@@ -444,17 +537,30 @@ def run(rows, a21, generic, venues, theatres, vname, today):
                     else:
                         same += 1
                         continue
-                    source_urls = {c['session_prices'][time][1] for time in times if c['session_prices'][time][1]}
+                    source_urls = {link for time, (_, link) in c['session_prices'].items() if time in times and link}
                     source = dict(c, srcid=next(iter(source_urls))) if len(source_urls) == 1 else c
                     changes.append((source, notes, target))
+                remaining = [t for t in c['times'] if t not in used_times and t not in excluded_times]
+                if remaining:
+                    price = combined_session_price([c['session_prices'][t][0] for t in remaining])
+                    issues = sorted(set().union(*(c['session_issues'][t] for t in remaining)))
+                    flags = [] if price else issues or ['цена сеанса не подтверждена']
+                    details = [f"{t}: {c['session_prices'][t][0]}" for t in remaining]
+                    new.append(dict(c, times=remaining, price=price, flags=flags, extra_sessions=True,
+                                    raw=' | '.join([c['title'], *details])))
                 continue
+        if c['ambiguous']:
+            for target in c['ambiguous']:
+                ticket_matches.add(target['r']['IE_ID'])
+                changes.append((c, [('Сопоставление', target['name'], c['sitename'])], target))
+            continue
         s = c['match']
         if c['venue_conflict']:
             s = c['venue_conflict']
             if (s['r']['IE_ID'], 'venue') not in seen:
                 seen.add((s['r']['IE_ID'], 'venue'))
                 sc = s['r']['IP_PROP17']
-                changes.append((c, [('Площадка', vname.get(sc, sc) + f' (код {sc})', c['place'] + (f" (код {c['code']})" if c['code'] else ''))], s))
+                changes.append((c, [('Площадка', (vname.get(sc, sc) + f' (код {sc})' if sc else site_place(s)), c['place'] + (f" (код {c['code']})" if c['code'] else ''))], s))
             continue
         if not s:
             if not c['dup']:
@@ -526,6 +632,8 @@ def run(rows, a21, generic, venues, theatres, vname, today):
         if not c['price'] and not c.get('session_priced'): flags.append('цена не указана в источнике')
         if not c['times']: flags.append('время не указано в источнике')
         xml = 'a21-' + c['srcid'].rsplit('/', 1)[-1] if '/go/' in c['srcid'] else 'src-' + afrom[:10].replace('.', '') + '-' + code[:40]
+        if c.get('extra_sessions'):
+            xml += '-' + c['times'][0].replace('.', '')
         imp.append(dict(c=c, flags=flags, row={
             'IE_XML_ID': xml, 'IE_NAME': c['sitename'], 'IE_ID': '', 'IE_ACTIVE': 'Y',
             'IE_ACTIVE_FROM': afrom, 'IE_ACTIVE_TO': ato, 'IE_CODE': code, 'IP_PROP20': 'Нет',

@@ -184,7 +184,7 @@ def official_name(title, kind):
 
 
 # ---------------------------------------------------------------- основной расчёт
-def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, same_events=None):
+def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, same_events=None, venue_aliases=None):
     """
     rows     — строки выгрузки сайта (csv.DictReader)
     a21      — dict(ann, theatre) от afisha21 или None
@@ -195,6 +195,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
     """
     global TODAY
     TODAY = today
+    venue_aliases = venue_aliases or {}
     codes_used = {r['IE_CODE'] for r in rows}
 
     def pdt(s):
@@ -232,7 +233,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
                        if ' ' in name and name.split(' ', 1)[0] in GENRE_OK | {'спектакль'})
         return {time for (page, date, time), (place, name) in active_holds.items()
                 if date == day and (url.rstrip('/') == page or
-                                    (place and name and norm(place) == norm(venue) and core(name) in aliases))}
+                                    (place and name and norm(place) == norm(vname.get(venue, venue)) and core(name) in aliases))}
 
     def in_official_schedule(code, place, dates, title, times):
         venue = code or place
@@ -331,9 +332,12 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
         date_prefix = r'^(?:(?:[Сс]\s+|по\s+|,\s*|и\s+|-\s*|–\s*)*\d{1,2}(?:\s*(?:,|и|-|–)\s*\d{1,2})*\s*(?:' + MON_RE + r')?\s*)+(?:[-–]\s*)?'
 
         def find_venue(text):
+            best = None
             for pat, code, p43 in venues:
-                m = re.match(pat, text)
-                if m: return m.group(0), code, p43, text[m.end():].strip()
+                m = re.match(pat, text, re.I)
+                if m and (best is None or m.end() > len(best[0])):
+                    best = m.group(0), code, p43, text[m.end():].strip()
+            return best
 
         for a in a21['ann']:
             full = a['title'] + ' ' + a['intro']
@@ -466,6 +470,10 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
             return c['code'] == code
         left = c['p43'] or vname.get(c['code'], '')
         right = site_place(s) or vname.get(code, '')
+        if c['code'] and venue_aliases.get(norm(right)) == c['code']:
+            return True
+        if code and venue_aliases.get(norm(left)) == code:
+            return True
         return bool(left and right) and norm(left) == norm(right)
 
     def best_matches(c, venue_strict=True, excluded_ids=()):

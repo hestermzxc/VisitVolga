@@ -49,6 +49,25 @@ def updates(result, rows, force=None):
 
 
 class ReconciliationTests(unittest.TestCase):
+    def test_bitrix_venue_directory_matches_preview_and_import(self):
+        import json
+        import re
+        cfg = afisha_sync.load_config(SRC / 'config.xml')
+        preview = (SRC.parent / 'visitvolga-preview.html').read_text(encoding='utf-8')
+        labels = json.loads(re.search(r'const venueNames = (\{.*?\});', preview, re.S)[1])
+        self.assertEqual(cfg['vname'], labels)
+        self.assertEqual(len(labels), 53)
+        ann = [dict(id=str(i), title='5 декабря в ' + label + ' концерт «Пример»',
+                    intro='18:00', tags='') for i, label in enumerate(labels.values())]
+        res = compare.run([], dict(ann=ann, theatre=[]), [], cfg['venues'], cfg['theatres'], labels, TODAY)
+        self.assertEqual([(n['row']['IP_PROP17'], n['row']['IP_PROP43'], n['row']['IE_NAME']) for n in res['new']],
+                         [(code, '', 'Концерт «Пример»') for code in labels])
+        for place, expected in [('гастробаре «Невинные шалости»', '6QHZTdDu'),
+                                ('ДК Хузангая', 'Omd91lrjb'), ('ДК тракторостроителей', 'Omd91ljkl')]:
+            ann = [dict(id='1', title='5 декабря в ' + place + ' концерт', intro='18:00', tags='')]
+            res = compare.run([], dict(ann=ann, theatre=[]), [], cfg['venues'], {}, labels, TODAY)
+            self.assertEqual(res['new'][0]['row']['IP_PROP17'], expected)
+
     def test_afisha21_venue_in_exhibition_and_film_titles(self):
         cfg = afisha_sync.load_config(SRC / 'config.xml')
         exhibition = 'Выставка «Красота чувашского узора»'

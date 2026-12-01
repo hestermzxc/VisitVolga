@@ -23,21 +23,33 @@ def load_config(path):
     base = os.path.dirname(os.path.abspath(path))
     rel = lambda p: os.path.normpath(os.path.join(base, p.strip()))
     cfg = dict(export=rel(root.findtext('export')), output=rel(root.findtext('output') or 'sverka'),
-               sources=[], venues=[], theatres={}, vname={}, reject={}, force={}, ticket_holds={})
+               sources=[], venues=[], theatres={}, vname={}, venue_aliases={}, reject={}, force={}, ticket_holds={})
     cfg['same_events'] = {e.attrib['secondary']: e.attrib['primary'] for e in root.findall('./decisions/same_event')}
     ticket_venue = ''
     for s in root.iter('source'):
         url = (s.get('url') or '').strip()
         source_type = s.get('type') or parsers.detect_type(url)
         if source_type == 'chuvdram':
-            ticket_venue = s.get('venue') or s.get('place', '')
+            ticket_venue = s.get('place') or s.get('venue', '')
         if not url or s.get('enabled', 'true').lower() == 'false': continue
         cfg['sources'].append(dict(url=url, type=source_type, months=int(s.get('months', 4)),
                                    name=s.get('name') or url, code=s.get('venue', ''), place=s.get('place', ''),
                                    official=s.get('official', 'false').lower() == 'true', kind=s.get('kind', 'Спектакль')))
     for v in root.iter('venue'):
         code, place, name = v.get('code', ''), v.get('place', ''), v.get('name', '')
-        if code and name: cfg['vname'][code] = name
+        if code and name:
+            if code in cfg['vname']:
+                raise ValueError(f'Повтор внешнего кода площадки: {code}')
+            label = v.get('label', name)
+            cfg['vname'][code] = label
+            for alias in dict.fromkeys((label, label.partition(' (')[0], name, place)):
+                if not alias:
+                    continue
+                cfg['venue_aliases'][compare.norm(alias)] = code
+                cfg['theatres'][alias] = (code, '')
+                cfg['venues'].append((re.escape(alias) + r'(?![\w-])', code, ''))
+        elif name and place:
+            cfg['venues'].append((re.escape(name) + r'(?![\w-])', '', place))
         for p in v.findall('pattern'):
             cfg['venues'].append((p.text.strip(), code, '' if code else place))
         for t in v.findall('theatre'):
@@ -98,7 +110,7 @@ def main():
         sources_log.append((s['name'], info))
 
     log('\nСверка...')
-    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'], cfg['same_events'])
+    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'], cfg['same_events'], cfg['venue_aliases'])
     out_dir = os.path.join(cfg['output'], f'sverka_{today.isoformat()}')
     summary = report.write(res, rows, header, cfg['reject'], cfg['force'], out_dir, sources_log)
     if summary['dup_xml']:

@@ -49,6 +49,28 @@ def updates(result, rows, force=None):
 
 
 class ReconciliationTests(unittest.TestCase):
+    def test_artist_titles_in_new_events(self):
+        forms = {'Никита Осин': 'Никиты Осина', 'Стас Пьеха': 'Стаса Пьехи',
+                 'Павел Дедищев': 'Павла Дедищева', 'Слава': 'Славы',
+                 'Алина Савельева': 'Алины Савельевой', 'Анна Волконская': 'Анны Волконской',
+                 'Андрей Лефевр': None, 'Willy William': None}
+        cfg = afisha_sync.load_config(SRC / 'config.xml')
+        for artist, form in forms.items():
+            with self.subTest(artist=artist):
+                ann = dict(id='123', title='5 декабря в ДК Ухсая ' + artist,
+                           intro='Начало в 18:00. Вход: 800 руб.', tags='Концерт')
+                result = compare.run([], dict(ann=[ann], theatre=[]), [], cfg['venues'], {}, cfg['vname'], TODAY)
+                item, = result['new']
+                self.assertEqual(item['row']['IE_XML_ID'], 'a21-123')
+                if form:
+                    self.assertEqual(item['row']['IE_NAME'], 'Выступление ' + form)
+                    self.assertEqual(item['flags'], [])
+                else:
+                    self.assertIn(artist, item['row']['IE_NAME'])
+                    self.assertTrue(item['flags'])
+        for title in ('«Soprano Турецкого»', 'Концерт «Карандаш. Большой концерт с оркестром»'):
+            self.assertEqual(compare.person_title(title, 'Концерт'), (title, None))
+
     def test_bitrix_venue_directory_matches_preview_and_import(self):
         import json
         import re

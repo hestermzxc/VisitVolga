@@ -136,30 +136,62 @@ def slug(s):
 
 
 # ---------------------------------------------------------------- названия
-MALE_FIRST = {'Павел': 'Павла', 'Лев': 'Льва'}
+# Род нужен для фамилии: Никита Осин → Никиты Осина, Анна Осина → Анны Осиной.
+MALE_NAMES = {
+    'Александр': 'Александра', 'Алексей': 'Алексея', 'Андрей': 'Андрея',
+    'Антон': 'Антона', 'Артём': 'Артёма', 'Борис': 'Бориса', 'Вадим': 'Вадима',
+    'Виктор': 'Виктора', 'Владимир': 'Владимира', 'Григорий': 'Григория',
+    'Даниил': 'Даниила', 'Денис': 'Дениса', 'Дмитрий': 'Дмитрия', 'Евгений': 'Евгения',
+    'Иван': 'Ивана', 'Игорь': 'Игоря', 'Илья': 'Ильи', 'Кирилл': 'Кирилла',
+    'Лев': 'Льва', 'Леонид': 'Леонида', 'Максим': 'Максима', 'Михаил': 'Михаила',
+    'Никита': 'Никиты', 'Николай': 'Николая', 'Олег': 'Олега', 'Павел': 'Павла',
+    'Пётр': 'Петра', 'Петр': 'Петра', 'Сергей': 'Сергея', 'Станислав': 'Станислава',
+    'Стас': 'Стаса', 'Юрий': 'Юрия',
+}
+FEMALE_NAMES = {
+    'Алина': 'Алины', 'Алла': 'Аллы', 'Анна': 'Анны', 'Вера': 'Веры',
+    'Екатерина': 'Екатерины', 'Елена': 'Елены', 'Ирина': 'Ирины',
+    'Любовь': 'Любови', 'Марина': 'Марины', 'Мария': 'Марии',
+    'Наталья': 'Натальи', 'Ольга': 'Ольги', 'Полина': 'Полины',
+    'Светлана': 'Светланы', 'Татьяна': 'Татьяны', 'Юлия': 'Юлии',
+}
+ARTIST_FORMS = {'Стас Пьеха': 'Стаса Пьехи', 'Эдита Пьеха': 'Эдиты Пьехи'}
 
 
-def gen_first(w):
-    if w in MALE_FIRST: return MALE_FIRST[w]
-    if w.endswith('я'): return w[:-1] + 'и'
-    if w.endswith('а'): return w[:-1] + ('и' if w[-2] in 'гкхжшчщ' else 'ы')
-    if w.endswith('й'): return w[:-1] + 'я'
-    return w + 'а'
+def surname_genitive(name, female):
+    if name.endswith(('енко', 'швили', 'дзе', 'ых', 'их', 'ко')):
+        return name
+    if female:
+        if name.endswith(('ова', 'ева', 'ёва', 'ина', 'ына')):
+            return name[:-1] + 'ой'
+        if name.endswith(('ская', 'цкая')):
+            return name[:-2] + 'ой'
+        if re.search(r'[бвгджзйклмнпрстфхцчшщь]$', name):
+            return name
+    else:
+        if name.endswith(('ов', 'ев', 'ёв', 'ин', 'ын')):
+            return name + 'а'
+        if name.endswith(('ский', 'цкий')):
+            return name[:-2] + 'ого'
+    return None
 
 
-def gen_last(w, fem):
-    if fem:
-        return w[:-1] + 'ой' if re.search(r'(ова|ева|ёва|ина|ына|ская)$', w) else w
-    if w.endswith('ский'): return w[:-2] + 'ого'
-    return w + 'а' if re.search(r'[бвгджзклмнпрстфхцчшщ]$', w) else w
-
-
-def person_title(what):
-    """'Сергей Трофимов' -> 'Выступление Сергея Трофимова'; другие «голые» имена -> 'Выступление: X'."""
-    m = re.match(r'^([А-ЯЁ][а-яё]+) ([А-ЯЁ][а-яё]+)$', what)
-    if m:
-        f, l = m.groups()
-        return f'Выступление {gen_first(f)} {gen_last(l, f[-1] in "ая")}', 'название собрано из имени артиста — проверить склонение'
+def person_title(what, tags=''):
+    """Склоняем распознанные имена; при неоднозначности сохраняем исходное написание."""
+    if what == 'Слава' and 'концерт' in tags.casefold():
+        return 'Выступление Славы', None
+    if what in ARTIST_FORMS:
+        return 'Выступление ' + ARTIST_FORMS[what], None
+    match = re.fullmatch(r'([А-ЯЁ][а-яё]+) ([А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)*)', what)
+    if match:
+        first, last = match.groups()
+        given = MALE_NAMES.get(first) or FEMALE_NAMES.get(first)
+        if given:
+            parts = [surname_genitive(part, first in FEMALE_NAMES) for part in last.split('-')]
+            if all(parts):
+                return f'Выступление {given} ' + '-'.join(parts), None
+            return 'Выступление: ' + what, 'название собрано из имени артиста — проверить склонение'
+        return what, 'проверить название: не удалось уверенно определить имя артиста'
     if re.search(r'(?i)halloween|party', what): return what, None
     if (re.match(r"^[A-Za-z][A-Za-z`' ]*$", what) or re.match(r'^[А-ЯЁ][а-яё]+$', what)
             or re.match(r'^[А-ЯЁ][а-яё]+ [А-ЯЁ][а-яё]+ (?:и )?[А-ЯЁ][а-яё]+(?: [А-ЯЁ][а-яё]+)?$', what)):
@@ -368,7 +400,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
                         v = v2; what = (rest[:mm.start()] + ' ' + v2[3]).strip(); break
             if v and v[1] == 'qjlO9uTs' and what.startswith('«'): what = 'Концерт ' + what
             if not v: flags.append('площадка не распознана — добавьте её в config.xml')
-            what, name_flag = person_title(what.strip())
+            what, name_flag = person_title(what.strip(), a['tags'])
             if name_flag: flags.append(name_flag)
             elif what.startswith('«'): flags.append('проверить название: в источнике нет типа события (концерт, акция…)')
             times = times_of(a['intro'])

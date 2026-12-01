@@ -1,6 +1,7 @@
 """Проверки сверки и файлов импорта на фиксированных данных, без сети."""
 import csv
 import datetime as dt
+from io import StringIO
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ import afisha_sync
 import compare
 import parsers
 import report
+from sections import event_sections
 
 
 DAY = dt.date(2026, 12, 5)
@@ -49,6 +51,42 @@ def updates(result, rows, force=None):
 
 
 class ReconciliationTests(unittest.TestCase):
+    def test_bitrix_section_memberships(self):
+        candidate = dict(sitename='Концерт «Воскресенье»', tags='для детей, Must Visit',
+                         d1=DAY, d2=DAY, dates=[DAY])
+        self.assertEqual(event_sections(candidate, 'Московская набережная', TODAY),
+                         ['Концерты', 'Детям', 'Московская набережная', 'Must Visit', 'Ближайшие выходные'])
+        friday, monday = DAY - dt.timedelta(days=1), DAY + dt.timedelta(days=2)
+        candidate.update(sitename='Мастер-класс «Концерт»', tags='', dates=[friday, monday], d1=friday, d2=monday)
+        self.assertEqual(event_sections(candidate, '', TODAY), ['Мастер-классы'])
+        candidate.update(dates=[], hours='с 10.00 до 18.00 (кроме выходных)')
+        self.assertEqual(event_sections(candidate, '', TODAY), ['Мастер-классы'])
+        candidate['hours'] = ''
+        self.assertIn('Ближайшие выходные', event_sections(candidate, '', DAY + dt.timedelta(days=1)))
+
+    def test_sections_written_on_new_and_explicitly_unassigned_cards(self):
+        result = reconcile([], [session('14.00', '500 руб.')])
+        with TemporaryDirectory() as temp:
+            report.write(result, [], list(card()), {}, {}, temp, [])
+            with (Path(temp) / 'import_new_events.csv').open(encoding='utf-8') as stream:
+                header, row = csv.reader(stream, delimiter=';')
+            self.assertEqual([v for k, v in zip(header, row) if k == 'IC_GROUP0'], ['Культура', 'Ближайшие выходные'])
+        for exported in ({}, {'IC_GROUP0': 'Must Visit'}, {'IC_GROUP0': ''}):
+            row = dict(card(), **exported)
+            result = reconcile([row], [session('14.00', '500 руб.')])
+            _, changed = updates(result, [row])
+            if exported.get('IC_GROUP0') == '':
+                self.assertEqual(changed[0]['_import_sections'], ['Культура', 'Ближайшие выходные'])
+            else:
+                self.assertEqual(changed, [])
+
+    def test_export_with_multiple_memberships(self):
+        data = StringIO('IE_ID;IC_GROUP0;IC_GROUP0\n1;Культура;\n1;;Детям\n2;;\n')
+        rows, _ = afisha_sync.read_export(data)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(rows[0]['IC_GROUP0'])
+        self.assertEqual(rows[1]['IC_GROUP0'], '')
+
     def test_artist_titles_in_new_events(self):
         forms = {'Никита Осин': 'Никиты Осина', 'Стас Пьеха': 'Стаса Пьехи',
                  'Павел Дедищев': 'Павла Дедищева', 'Слава': 'Славы',
@@ -232,7 +270,7 @@ class ReconciliationTests(unittest.TestCase):
     def test_only_new_events_without_review_reasons_are_exported(self):
         result = reconcile([])
         result['new'] = [
-            dict(row=card(eid), flags=flags, tags='театр', venue=VENUE, src='', url='', raw='')
+            dict(row=card(eid), flags=flags, sections=['Культура'], tags='театр', venue=VENUE, src='', url='', raw='')
             for eid, flags in [('101', []), ('102', ['проверить склонение']), ('103', [])]
         ]
         with TemporaryDirectory() as temp:
@@ -284,7 +322,7 @@ class ReconciliationTests(unittest.TestCase):
                     book.close()
                 with (folder / 'import_new_events.csv').open(encoding='utf-8', newline='') as data:
                     reader = csv.DictReader(data, delimiter=';')
-                    self.assertEqual(reader.fieldnames, list(card()))
+                    self.assertEqual(reader.fieldnames, list(card()) + ['IC_GROUP0'])
                     self.assertEqual(list(reader), [])
 
 

@@ -55,6 +55,7 @@ h1{font-size:clamp(2.8rem,5vw,4.35rem);font-weight:800;letter-spacing:-.063em;li
 .mode-label{background:var(--light);color:var(--purple-dark);font-size:.875rem;font-weight:800;border-radius:99px;padding:.16rem .59rem;white-space:nowrap}
 .filters,.listing-status{display:flex;justify-content:space-between;align-items:center;gap:.75rem}
 .filters{border-bottom:1px solid var(--line);align-items:stretch}
+.categories{flex-wrap:wrap}
 .categories,.filter-actions{display:flex;align-items:center;gap:1.6rem}
 .category{color:var(--muted);background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:.75rem 0;font-weight:800;font-size:.925rem;white-space:nowrap}
 .category[aria-pressed="true"]{color:var(--purple-dark);border-bottom-color:var(--purple)}
@@ -412,17 +413,20 @@ const previewData = (() => {
     if (!keys) throw new Error('CSV-файл пуст.');
     const columns = keys.map(key => key.trim().toUpperCase());
     if (!columns.includes('IE_NAME')) throw new Error('В CSV не найден столбец IE_NAME с названием события.');
-    if (new Set(columns).size !== columns.length) throw new Error('В CSV есть повторяющиеся названия столбцов.');
+    const ordinary = columns.filter(key => key !== 'IC_GROUP0');
+    if (new Set(ordinary).size !== ordinary.length) throw new Error('В CSV есть повторяющиеся названия столбцов.');
     if (rows.some(row => row.length > keys.length)) throw new Error('В CSV есть строки с лишними столбцами.');
     const events = rows.map((row, index) => {
       const cell = key => (row[columns.indexOf(key)] || '').trim();
+      const sections = columns.includes('IC_GROUP0')
+        ? row.filter((value, i) => columns[i] === 'IC_GROUP0' && value.trim()).map(value => value.trim()) : null;
       const fields = Object.fromEntries(Object.entries(editable).map(([name, key]) => [name, cell(key)]));
       fields.placeText = cleanVenue(fields.placeText);
       return {
         ...fields, index, start: dateKey(fields.startValue), end: dateKey(fields.endValue),
         when: fields.whenValue || dateText(fields.startValue),
         venue: venueLabel(fields.placeText, fields.placeCode),
-        category: categoryFor(fields.title, ''),
+        sections, category: sections ? sections[0] : categoryFor(fields.title, ''),
         xml: cell('IE_XML_ID'), code: cell('IE_CODE'), id: cell('IE_ID'),
         flags: fields.title ? [] : ['В CSV не заполнено название события']
       };
@@ -508,7 +512,7 @@ const previewData = (() => {
     if (Object.hasOwn(changes, 'placeText') || Object.hasOwn(changes, 'placeCode')) {
       next.venue = venueLabel(next.placeText, next.placeCode);
     }
-    if (changes.title) next.category = categoryFor(next.title, next.categoryLabel || '') || next.category;
+    if (changes.title && !event.sections) next.category = categoryFor(next.title, next.categoryLabel || '') || next.category;
     if (changes.title && !event.title) next.flags = event.flags.filter(flag => flag !== 'В CSV не заполнено название события');
     if (scheduleWarning) next.flags = [...next.flags, scheduleWarning];
     return next;
@@ -590,6 +594,7 @@ const previewData = (() => {
       const title = read('Название (как на сайте)');
       if (!title) return null;
       const category = read('Категория');
+      const sections = date('Разделы Битрикса') == null ? null : read('Разделы Битрикса').split(' | ').filter(Boolean);
       const reason = read('Проверить');
       const reportDate = value => value instanceof Date
         ? value.toISOString().slice(0, 10).split('-').reverse().join('.') : value || '';
@@ -599,7 +604,7 @@ const previewData = (() => {
         venue: cleanVenue(read('Площадка')), placeCode: read('Код площадки'),
         startValue: reportDate(date('Начало')), endValue: reportDate(date('Окончание')),
         whenValue: read('Дата/время (текст)'), placeText: cleanVenue(read('Площадка')),
-        price: read('Цена'), category: categoryFor(title, category), categoryLabel: category,
+        price: read('Цена'), sections, category: sections ? sections[0] : categoryFor(title, category), categoryLabel: category,
         xml: read('Внешний код'), code: read('Символьный код'), id: '',
         flags: reason ? reason.split(/\s*;\s*/).filter(Boolean) : highlighted ? ['Жёлтая строка в отчёте'] : []
       };
@@ -648,7 +653,7 @@ const previewData = (() => {
       if (match) matches.add(match);
       const venue = match?.venue && (!item.venue || item.placeCode === match.placeCode) ? match.venue : item.venue;
       return {
-        ...item, venue, category: match?.category || item.category, categoryLabel: match?.categoryLabel,
+        ...item, venue, sections: item.sections ?? match?.sections, category: match?.category || item.category, categoryLabel: match?.categoryLabel,
         flags: [...new Set([...item.flags, ...(match?.flags || []), ...(warnedChanges.get(item.id) || [])])]
       };
     });
@@ -729,7 +734,7 @@ const venueNames = {
 'use strict';
 
 const get = id => document.getElementById(id);
-const filterNames = ['Все', 'Спорт', 'Детям', 'Культура', 'Выставки'];
+const filterNames = ['Все', 'Ближайшие выходные', 'Спорт', 'Детям', 'Культура', 'Выставки', 'Мастер-классы', 'Лекции', 'Концерты'];
 const pageSize = 36;
 const state = {csv: null, report: null, category: 'Все', month: '', warning: false,
   limit: pageSize, showChanges: false, showSkipped: false};
@@ -912,7 +917,7 @@ function updateView() {
   }
   month.value = state.month;
   for (const button of get('categories').children) button.setAttribute('aria-pressed', String(button.textContent === state.category));
-  const filtered = data.filter(({view: event}) => (state.category === 'Все' || event.category === state.category)
+  const filtered = data.filter(({view: event}) => (state.category === 'Все' || (event.sections || [event.category]).includes(state.category))
     && (!state.month || monthKeys(event).includes(state.month))
     && (!state.warning || event.flags.length));
   const visible = filtered.slice(0, state.limit);

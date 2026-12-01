@@ -61,6 +61,7 @@ def build_updates(res, site, reject, force):
         for f, vals in fields.items():
             if f in conflict or f in ('Площадка', 'Проверка цены', 'Сопоставление') or (eid, f) in reject: continue
             new = next(iter(vals))
+            if f == 'Разделы': r['_import_sections'] = new.split(' | ')
             if f == 'Расписание': r['IP_PROP28'] = new
             if f == 'Конец расписания': r['IE_ACTIVE_TO'] = new
             if f == 'Цена':
@@ -76,6 +77,19 @@ def build_updates(res, site, reject, force):
         r.update(forced)
         if r != site[eid]: upd.append(r)
     return ch_rows, upd
+
+
+def write_import_csv(path, header, data, include_sections=False):
+    # Все привязки ведут на один уровень. IC_GROUP1 создал бы подраздел.
+    fields = [key for key in header if not key.startswith('IC_')]
+    width = max((len(row.get('_import_sections', ())) for row in data), default=0)
+    width = max(width, int(include_sections))
+    with open(path, 'w', encoding='utf-8', newline='') as stream:
+        writer = csv.writer(stream, delimiter=';', lineterminator='\n')
+        writer.writerow(fields + ['IC_GROUP0'] * width)
+        for row in data:
+            sections = row.get('_import_sections', [])
+            writer.writerow([row.get(key, '') for key in fields] + sections + [''] * (width - len(sections)))
 
 
 def write(res, rows, header, reject, force, out_dir, sources_log):
@@ -97,10 +111,10 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
         r = n['row']
         review_reason = '; '.join(n['flags'])
         if not review_reason:
-            imp.append(r)
+            imp.append(dict(r, _import_sections=n['sections']))
         cat = 'Театр' if n['tags'] == 'театр' else (n['tags'].split(',')[0].strip().capitalize() if n['tags'] else '')
         new_rows.append([r['IE_NAME'], r['IP_PROP28'], r['IE_ACTIVE_FROM'], r['IE_ACTIVE_TO'], n['venue'], r['IP_PROP17'],
-                         r['IP_PROP19'], cat, review_reason, r['IE_CODE'], r['IE_XML_ID'], n['src'], n['url'], n['raw']])
+                         r['IP_PROP19'], cat, review_reason, r['IE_CODE'], r['IE_XML_ID'], n['src'], n['url'], n['raw'], ' | '.join(n['sections'])])
 
     new_for_review = len(new_rows) - len(imp)
     wb = Workbook(); ws0 = wb.active; ws0.title = 'Сводка'
@@ -137,8 +151,8 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
     sheet(wb, 'Изменения', ['ID на сайте', 'Событие на сайте', 'Дата', 'Что', 'Сейчас на сайте', 'Новое значение', 'Решение', 'Источник', 'Текст источника', 'Файл'],
           ch_rows, [10, 45, 11, 14, 22, 24, 42, 30, 60, 26], warn=lambda v: v[6] and not v[6].startswith('будет'))
     sheet(wb, 'Новые', ['Название (как на сайте)', 'Дата/время (текст)', 'Начало', 'Окончание', 'Площадка', 'Код площадки', 'Цена',
-                        'Категория', 'Проверить', 'Символьный код', 'Внешний код', 'Источник', 'Ссылка', 'Текст источника'],
-          new_rows, [45, 24, 19, 19, 34, 12, 16, 14, 40, 30, 22, 22, 30, 70], warn=lambda v: v[8])
+                        'Категория', 'Проверить', 'Символьный код', 'Внешний код', 'Источник', 'Ссылка', 'Текст источника', 'Разделы Битрикса'],
+          new_rows, [45, 24, 19, 19, 34, 12, 16, 14, 40, 30, 22, 22, 30, 70, 38], warn=lambda v: v[8])
     sheet(wb, 'Нет в источниках', ['ID на сайте', 'Событие', 'Дата', 'Дата/время на сайте', 'Площадка', 'Комментарий'],
           [[int(m['id']), m['name'], m['date'], m['when'], m['venue'], m['reason']] for m in res['missing']], [10, 50, 11, 22, 34, 90])
     sheet(wb, 'Пропущено', ['Текст анонса', 'Почему пропущено'], [list(x) for x in res['skipped']], [110, 50])
@@ -149,13 +163,9 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
     except PermissionError:  # файл открыт в Excel
         xlsx = os.path.join(out_dir, f'afisha_sverka_{os.getpid()}.xlsx'); wb.save(xlsx)
 
-    def write_csv(name, data):
-        with open(os.path.join(out_dir, name), 'w', encoding='utf-8', newline='') as f:
-            w = csv.DictWriter(f, fieldnames=header, delimiter=';', lineterminator='\n', extrasaction='ignore')
-            w.writeheader(); w.writerows(data)
-    write_csv('import_updates_now.csv', upd_now)
-    write_csv('import_updates_after_fix.csv', upd_fix)
-    write_csv('import_new_events.csv', imp)
+    write_import_csv(os.path.join(out_dir, 'import_updates_now.csv'), header, upd_now)
+    write_import_csv(os.path.join(out_dir, 'import_updates_after_fix.csv'), header, upd_fix)
+    write_import_csv(os.path.join(out_dir, 'import_new_events.csv'), header, imp, include_sections=True)
     return dict(xlsx=xlsx, updates_now=len(upd_now), updates_fix=len(upd_fix), new=len(imp), new_for_review=new_for_review, missing=len(res['missing']),
                 same=res['same'], skipped=len(res['skipped']), sold_out=res['sold_out'], ticket_holds=res['ticket_holds'],
                 dup_xml=dup_xml)

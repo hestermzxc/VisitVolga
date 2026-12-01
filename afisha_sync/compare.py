@@ -4,6 +4,7 @@ from html import unescape
 from decimal import Decimal
 from difflib import SequenceMatcher
 from parsers import year_for
+from sections import event_sections
 
 TODAY = dt.date.today()
 MON = {'январ': 1, 'феврал': 2, 'март': 3, 'апрел': 4, 'ма': 5, 'июн': 6, 'июл': 7, 'август': 8, 'сентябр': 9, 'октябр': 10, 'ноябр': 11, 'нобр': 11, 'декабр': 12}
@@ -331,7 +332,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
             cand.append(dict(src=g['name'], srcid=e['url'], dates=[d], d1=d, d2=d, times=times,
                              title=re.sub(r'\s*\((премьера|гастроли)\)', '', title, flags=re.I), sitename=official_name(title, kind),
                              place=place, code=code, p43='' if code else place,
-                             price=price, tags='театр', flags=flags, session_priced=session_priced,
+                             price=price, tags='театр', section_genre=e['kind'], flags=flags, session_priced=session_priced,
                              session_prices=session_prices, session_issues=session_issues, excluded_times=excluded_times, excluded=not remaining,
                              raw=' | '.join(filter(None, [f"{d.strftime('%d.%m.%Y')} {', '.join(listed_times)}", e['raw'], updates]))))
 
@@ -358,7 +359,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
             cand.append(dict(src='afisha21: театры', srcid=t['url'], dates=[d], d1=d, d2=d,
                              times=times,
                              title=name, sitename=f'{kind} «{name}»', place=t['place'], code=code, p43=p43, price=price,
-                             tags='театр', flags=['цена в источнике была перевёрнута — исправлено'] if swapped else [],
+                             tags='театр', section_genre=t['genre'], flags=['цена в источнике была перевёрнута — исправлено'] if swapped else [],
                              raw=f"{d.strftime('%d.%m.%Y')} {t['times']} | {t['title']} | {t['genre']} | {t['place']} | {t['price']}"))
 
         date_prefix = r'^(?:(?:[Сс]\s+|по\s+|,\s*|и\s+|-\s*|–\s*)*\d{1,2}(?:\s*(?:,|и|-|–)\s*\d{1,2})*\s*(?:' + MON_RE + r')?\s*)+(?:[-–]\s*)?'
@@ -609,6 +610,17 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
         # Минимальная цена сама по себе не отменяет уже известный максимум.
         return old == new or (new[0] and old[1][:1] == new[1])
 
+    def sections_for(c):
+        return event_sections(c, vname.get(c['code']) or c['p43'] or c['place'], today)
+
+    def section_notes(c, target):
+        # Только выгруженное пустое поле подтверждает отсутствие ручных привязок.
+        if target['r'].get('IC_GROUP0') == '':
+            sections = sections_for(c)
+            if sections:
+                return [('Разделы', '', ' | '.join(sections))]
+        return []
+
     changes, new, same, seen = [], [], 0, set()
     ticket_matches = set()
     for c in cand:
@@ -641,6 +653,10 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
                     elif not same_ticket_price(old_price, price):
                         notes = [('Цена', old_price, price)]
                     else:
+                        notes = []
+                    if all(used_times[time] == 1 for time in times):
+                        notes.extend(section_notes(c, target))
+                    if not notes:
                         same += 1
                         continue
                     source_urls = {link for time, (_, link) in c['session_prices'].items() if time in times and link}
@@ -673,7 +689,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
                 new.append(dict(c, times=[time for time in c['times'] if time not in excluded_times]))
             continue
         if s['rec']: same += 1; continue
-        notes = []
+        notes = section_notes(c, s)
         st, ct = site_times(s), sorted(set(c['times']))
         if (s['r']['IE_XML_ID'] == external_id(c) and c['src'].endswith('анонсы')
                 and (c.get('hours') or len(c['dates']) > 1)):
@@ -725,13 +741,16 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
         if code in codes_used: code = code + str(random.Random(code + afrom).randint(1000, 9999))
         codes_used.add(code)
         flags = list(c['flags'])
+        sections = sections_for(c)
+        if not sections:
+            flags.append('раздел афиши не определён')
         if c['p43'] and '(' not in c['p43'] and not c['code']: flags.append('добавить адрес площадки')
         if not c['price'] and not c.get('session_priced'): flags.append('цена не указана в источнике')
         if not c['times']: flags.append('время не указано в источнике')
         xml = 'a21-' + c['srcid'].rsplit('/', 1)[-1] if '/go/' in c['srcid'] else 'src-' + afrom[:10].replace('.', '') + '-' + code[:40]
         if c.get('extra_sessions'):
             xml += '-' + c['times'][0].replace('.', '')
-        imp.append(dict(c=c, flags=flags, row={
+        imp.append(dict(c=c, flags=flags, sections=sections, row={
             'IE_XML_ID': xml, 'IE_NAME': c['sitename'], 'IE_ID': '', 'IE_ACTIVE': 'Y',
             'IE_ACTIVE_FROM': afrom, 'IE_ACTIVE_TO': ato, 'IE_CODE': code, 'IP_PROP20': 'Нет',
             'IP_PROP28': prop28(c), 'IP_PROP27': '', 'IP_PROP18': '', 'IP_PROP17': c['code'],
@@ -757,7 +776,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
         changes=[dict(id=s['r']['IE_ID'], name=s['r']['IE_NAME'], date=s['d'].strftime('%d.%m.%Y'), notes=n, src=c['srcid'], raw=c['raw'])
                  for c, n, s in changes],
         new=[dict(row=i['row'], src=i['c']['src'], url=i['c']['srcid'], raw=i['c']['raw'], tags=i['c']['tags'],
-                  venue=vname.get(i['c']['code']) or i['c']['p43'] or i['c']['place'], flags=i['flags']) for i in imp],
+                  sections=i['sections'], venue=vname.get(i['c']['code']) or i['c']['p43'] or i['c']['place'], flags=i['flags']) for i in imp],
         missing=[dict(id=s['r']['IE_ID'], name=s['name'], date=s['d'].strftime('%d.%m.%Y'), when=s['r']['IP_PROP28'],
                       venue=vname.get(s['r']['IP_PROP17']) or s['r']['IP_PROP43'].replace('[HTML]', ''), reason=r) for s, r in missing],
     )

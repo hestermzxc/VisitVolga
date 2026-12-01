@@ -65,14 +65,35 @@ def load_config(path):
     return cfg
 
 
+def read_export(stream):
+    reader = csv.DictReader(stream, delimiter=';')
+    header = reader.fieldnames
+    if 'IC_GROUP0' not in header:
+        return list(reader), header
+
+    # Битрикс может выгрузить привязки одного элемента несколькими строками.
+    # Достаточно знать, что у элемента уже есть хотя бы одна привязка.
+    section_cols = [i for i, key in enumerate(header) if key.startswith('IC_')]
+    rows = {}
+    for record in reader.reader:
+        if not record:
+            continue
+        row = dict(zip(header, record))
+        eid = row['IE_ID']
+        first = rows.setdefault(eid, row)
+        linked = next((record[i].strip() for i in section_cols if i < len(record) and record[i].strip()), '')
+        if linked:
+            first['IC_GROUP0'] = linked
+    return list(rows.values()), header
+
+
 def main():
     cfg_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.xml')
     cfg = load_config(cfg_path)
     today = dt.date.today()
     log(f'Конфиг: {cfg_path}\nВыгрузка сайта: {cfg["export"]}')
     with open(cfg['export'], encoding='utf-8-sig', newline='') as f:
-        reader = csv.DictReader(f, delimiter=';')
-        rows, header = list(reader), reader.fieldnames
+        rows, header = read_export(f)
 
     a21, generic, sources_log = None, [], []
     for s in cfg['sources']:

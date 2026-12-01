@@ -94,11 +94,15 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
 
     imp, new_rows = [], []
     for n in res['new']:
-        r = n['row']; imp.append(r)
+        r = n['row']
+        review_reason = '; '.join(n['flags'])
+        if not review_reason:
+            imp.append(r)
         cat = 'Театр' if n['tags'] == 'театр' else (n['tags'].split(',')[0].strip().capitalize() if n['tags'] else '')
         new_rows.append([r['IE_NAME'], r['IP_PROP28'], r['IE_ACTIVE_FROM'], r['IE_ACTIVE_TO'], n['venue'], r['IP_PROP17'],
-                         r['IP_PROP19'], cat, '; '.join(n['flags']), r['IE_CODE'], r['IE_XML_ID'], n['src'], n['url'], n['raw']])
+                         r['IP_PROP19'], cat, review_reason, r['IE_CODE'], r['IE_XML_ID'], n['src'], n['url'], n['raw']])
 
+    new_for_review = len(new_rows) - len(imp)
     wb = Workbook(); ws0 = wb.active; ws0.title = 'Сводка'
     summary = [
         ('Сверка афиши', ''),
@@ -117,7 +121,7 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
                               'Импорт ищет элементы по этому коду, поэтому сначала скрипт ставит XML_ID = ID. '
                               'После одного запуска шаг больше не нужен.' if dup_xml else 'не нужен — все внешние коды уникальны'),
         ('3. import_updates_after_fix.csv', f'{len(upd_fix)} элементов — только после шага 2'),
-        ('4. import_new_events.csv', f'{len(imp)} новых событий, активны (IE_ACTIVE = Y)'),
+        ('4. import_new_events.csv', f'Готовы к импорту: {len(imp)}. Остались на проверке: {new_for_review} (лист «Новые»).'),
         ('Настройка импорта', 'Контент → Инфоблоки → Импорт CSV; разделитель «;», UTF-8. '
                               '«Что делать с элементами, отсутствующими в файле» — обязательно «ничего не делать».'),
         ('', ''),
@@ -152,6 +156,6 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
     write_csv('import_updates_now.csv', upd_now)
     write_csv('import_updates_after_fix.csv', upd_fix)
     write_csv('import_new_events.csv', imp)
-    return dict(xlsx=xlsx, updates_now=len(upd_now), updates_fix=len(upd_fix), new=len(imp), missing=len(res['missing']),
+    return dict(xlsx=xlsx, updates_now=len(upd_now), updates_fix=len(upd_fix), new=len(imp), new_for_review=new_for_review, missing=len(res['missing']),
                 same=res['same'], skipped=len(res['skipped']), sold_out=res['sold_out'], ticket_holds=res['ticket_holds'],
                 dup_xml=dup_xml)

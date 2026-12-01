@@ -229,6 +229,27 @@ class ReconciliationTests(unittest.TestCase):
         result = reconcile(changed, [session('14.00', '750 руб.')])
         self.assertFalse(updates(result, changed, force)[1])
 
+    def test_only_new_events_without_review_reasons_are_exported(self):
+        result = reconcile([])
+        result['new'] = [
+            dict(row=card(eid), flags=flags, tags='театр', venue=VENUE, src='', url='', raw='')
+            for eid, flags in [('101', []), ('102', ['проверить склонение']), ('103', [])]
+        ]
+        with TemporaryDirectory() as temp:
+            summary = report.write(result, [], list(card()), {}, {}, temp, [])
+            self.assertEqual((summary['new'], summary['new_for_review']), (2, 1))
+            book = load_workbook(summary['xlsx'])
+            try:
+                rows = list(book['Новые'].iter_rows(min_row=2))
+                self.assertEqual([r[10].value for r in rows], ['event-101', 'event-102', 'event-103'])
+                self.assertEqual([bool(r[0].fill.patternType) for r in rows], [False, True, False])
+                self.assertEqual(rows[1][8].value, 'проверить склонение')
+            finally:
+                book.close()
+            with (Path(temp) / 'import_new_events.csv').open(encoding='utf-8', newline='') as data:
+                self.assertEqual([r['IE_XML_ID'] for r in csv.DictReader(data, delimiter=';')],
+                                 ['event-101', 'event-103'])
+
     def test_afisha21_outage_in_xlsx_and_csv(self):
         # Две страницы анонсов и одна театральная страница при months=1.
         announcement = ("<div class='newsoneline' data-tags='театр'><a class='titlehref' href='/go/9'>"
@@ -262,7 +283,9 @@ class ReconciliationTests(unittest.TestCase):
                 finally:
                     book.close()
                 with (folder / 'import_new_events.csv').open(encoding='utf-8', newline='') as data:
-                    self.assertEqual(len(list(csv.DictReader(data, delimiter=';'))), count)
+                    reader = csv.DictReader(data, delimiter=';')
+                    self.assertEqual(reader.fieldnames, list(card()))
+                    self.assertEqual(list(reader), [])
 
 
 if __name__ == '__main__':

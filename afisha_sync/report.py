@@ -157,6 +157,9 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
           [[int(m['id']), m['name'], m['date'], m['when'], m['venue'], m['reason']] for m in res['missing']], [10, 50, 11, 22, 34, 90])
     sheet(wb, 'Пропущено', ['Текст анонса', 'Почему пропущено'], [list(x) for x in res['skipped']], [110, 50])
 
+    sheet(wb, 'Без билетов', ['Дата', 'Время', 'Площадка', 'Постановка'],
+          res['sold_out_rows'], [16, 12, 46, 60])
+
     xlsx = os.path.join(out_dir, 'afisha_sverka.xlsx')
     try:
         wb.save(xlsx)

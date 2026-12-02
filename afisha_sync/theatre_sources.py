@@ -8,10 +8,10 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPCookieProcessor, build_opener
 
 from parsers import MONTHS_GEN, MONTHS_NOM, fetch, offers_sold_out, sold_out_notice, sp, year_for
+from compare import price_of
 from ticket_prices import add_quicktickets_price, add_ticketland_prices, quicktickets_url, title_keys
 
 TIME = re.compile(r'\b([01]?\d|2[0-3])[:.]([0-5]\d)\b')
-PRICE = re.compile(r'((?:от\s+)?\d[\d ]*(?:[,.]\d{2})?(?:\s*[-–—]\s*\d[\d ]*(?:[,.]\d{2})?)?)\s*(?:руб|₽)', re.I)
 PUPPET_TICKETS_URL = 'https://quicktickets.ru/cheboksary-teatr-kukol'
 
 
@@ -25,8 +25,7 @@ def text(node):
 
 
 def event(day, title, clock, price_text, url, kind=''):
-    price = PRICE.search(price_text)
-    price = re.sub(r'\s*[-–—]\s*', '–', price[1].strip()) + ' руб.' if price else ''
+    price = price_of(price_text)
     times = [f'{int(h)}.{m}' for h, m in TIME.findall(clock)]
     return dict(d=day, title=title.strip(), times=times, price=price,
                 url=url, place='', kind=kind, raw=' | '.join(x for x in (title, clock, price) if x))
@@ -108,6 +107,7 @@ def parse_puppet21(url, today, log):
             targets = set().union(*(ticket_links.get((day, key, parsed['times'][0]), set()) for key in title_keys(title)))
             if len(targets) == 1:
                 target = next(iter(targets))
+                parsed['ticket_url'] = target
                 if target in sold_out_links:
                     parsed['sold_out'] = True
                 elif not parsed['price']:

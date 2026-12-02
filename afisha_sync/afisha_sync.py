@@ -5,6 +5,7 @@
 """
 import csv, os, re, sys, shutil, datetime as dt
 import xml.etree.ElementTree as ET
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import parsers, compare, report
@@ -65,25 +66,44 @@ def load_config(path):
     return cfg
 
 
-def read_export(stream):
-    reader = csv.DictReader(stream, delimiter=';')
-    header = reader.fieldnames
-    if 'IC_GROUP0' not in header:
-        return list(reader), header
+REQUIRED_FIELDS = ('IE_ID', 'IE_XML_ID', 'IE_NAME', 'IE_CODE', 'IE_ACTIVE', 'IE_ACTIVE_FROM',
+                   'IE_ACTIVE_TO', 'IP_PROP17', 'IP_PROP19', 'IP_PROP28', 'IP_PROP43', 'IP_PROP20')
 
-    # Битрикс может выгрузить привязки одного элемента несколькими строками.
-    # Достаточно знать, что у элемента уже есть хотя бы одна привязка.
-    section_cols = [i for i, key in enumerate(header) if key.startswith('IC_')]
+
+def read_export(stream):
+    reader = csv.reader(stream, delimiter=';')
+    header = next(reader, [])
+    missing = [key for key in REQUIRED_FIELDS if key not in header]
+    if missing:
+        raise ValueError('В экспорте Битрикса отсутствуют обязательные колонки: ' + ', '.join(missing))
+    groups = [i for i, key in enumerate(header) if key == 'IC_GROUP0']
+    other = [i for i, key in enumerate(header) if key.startswith('IC_') and key != 'IC_GROUP0']
     rows = {}
-    for record in reader.reader:
+    for record in reader:
         if not record:
             continue
+        if len(record) != len(header):
+            raise ValueError(f'Строка {reader.line_num}: число значений не совпадает с заголовком')
         row = dict(zip(header, record))
         eid = row['IE_ID']
+        if not eid.isdecimal():
+            raise ValueError(f'Строка {reader.line_num}: пустой или неверный IE_ID')
         first = rows.setdefault(eid, row)
-        linked = next((record[i].strip() for i in section_cols if i < len(record) and record[i].strip()), '')
-        if linked:
-            first['IC_GROUP0'] = linked
+        if groups:
+            sections = first.setdefault('_flat_sections', [])
+            for i in groups:
+                name = record[i].strip()
+                if name and name not in sections:
+                    sections.append(name)
+            if any(record[i].strip() for i in other):
+                first['_incomplete_sections'] = True
+    for row in rows.values():
+        if groups:
+            sections = row['_flat_sections']
+            row['IC_GROUP0'] = next(iter(sections), '')
+            if row.pop('_incomplete_sections', False):
+                row.pop('_flat_sections')
+                row['IC_GROUP0'] = row['IC_GROUP0'] or '(привязка по другим полям)'
     return list(rows.values()), header
 
 
@@ -96,14 +116,18 @@ def main():
         rows, header = read_export(f)
 
     a21, generic, sources_log = None, [], []
+    incomplete = False
     for s in cfg['sources']:
         log(f'\n[{s["type"]}] {s["url"]}')
         try:
             if s['type'] == 'afisha21':
                 a21 = parsers.parse_afisha21(s['url'], s['months'], today, log)
                 info = f"анонсов {len(a21['ann'])}, театральных показов {len(a21['theatre'])}"
+                if not a21['ann'] and not a21['theatre']:
+                    incomplete = True
                 failures = a21.get('failed_pages', [])
                 if failures:
+                    incomplete = True
                     total = a21['page_count']
                     status = 'источник недоступен' if len(failures) == total else 'загружен частично'
                     info = f"{status}. Ошибок загрузки {len(failures)} из {total}. {info}. " + ' | '.join(failures)
@@ -112,6 +136,7 @@ def main():
                       else THEATRE_PARSERS.get(s['type'], parsers.parse_jsonld))
                 ev = fn(s['url'], today, log)
                 if not ev:
+                    incomplete = True
                     info = ('событий не найдено — вероятно, афиша подгружается скриптом/виджетом (например, Radario) '
                             'или для этого сайта нужен отдельный парсер')
                     log('  ! ' + info)
@@ -126,6 +151,7 @@ def main():
                         confirmed = sum(bool(e['price']) for e in priced_sessions)
                         info += f'; цены получены для {confirmed} из {len(priced_sessions)} сеансов'
         except Exception as e:
+            incomplete = True
             info = f'ошибка: {e}'
             log('  ! ' + info)
         sources_log.append((s['name'], info))
@@ -133,6 +159,9 @@ def main():
     log('\nСверка...')
     res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'], cfg['same_events'], cfg['venue_aliases'])
     out_dir = os.path.join(cfg['output'], f'sverka_{today.isoformat()}')
+    if incomplete and os.path.isfile(os.path.join(out_dir, 'afisha_sverka.xlsx')):
+        out_dir = tempfile.mkdtemp(prefix=f'sverka_{today.isoformat()}_partial_', dir=cfg['output'])
+        log('Часть источников недоступна. Этот запуск сохранён в отдельной папке.')
     summary = report.write(res, rows, header, cfg['reject'], cfg['force'], out_dir, sources_log)
     if summary['dup_xml']:
         shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fix_xml_id.php'), out_dir)

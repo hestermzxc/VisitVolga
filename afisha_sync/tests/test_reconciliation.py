@@ -29,7 +29,7 @@ URL = 'https://chuvdram.ru/repertoire/tyosha-hunyama/'
 
 def card(eid='101', place=VENUE, time='14.00'):
     return dict(IE_ID=eid, IE_XML_ID='event-' + eid, IE_CODE='show-' + eid, IE_NAME='Комедия «Тёща»',
-                IE_ACTIVE='Y', IE_ACTIVE_FROM='05.12.2026 ' + time.replace('.', ':') + ':00',
+                IE_ACTIVE='Y', IP_PROP20='Нет', IE_ACTIVE_FROM='05.12.2026 ' + time.replace('.', ':') + ':00',
                 IE_ACTIVE_TO='', IP_PROP17='', IP_PROP43='[HTML]' + place,
                 IP_PROP28='5 декабря ' + time, IP_PROP19='500 руб.')
 
@@ -81,7 +81,12 @@ class ReconciliationTests(unittest.TestCase):
                 self.assertEqual(changed, [])
 
     def test_export_with_multiple_memberships(self):
-        data = StringIO('IE_ID;IC_GROUP0;IC_GROUP0\n1;Культура;\n1;;Детям\n2;;\n')
+        data = StringIO()
+        writer = csv.writer(data, delimiter=';')
+        writer.writerow([*card(), 'IC_GROUP0', 'IC_GROUP0'])
+        for eid, groups in [('1', ['Культура', '']), ('1', ['', 'Детям']), ('2', ['', ''])]:
+            writer.writerow([*card(eid).values(), *groups])
+        data.seek(0)
         rows, _ = afisha_sync.read_export(data)
         self.assertEqual(len(rows), 2)
         self.assertTrue(rows[0]['IC_GROUP0'])

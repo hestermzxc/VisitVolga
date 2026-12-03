@@ -120,6 +120,68 @@ def find_ticketland_price(entries, titles):
     return None
 
 
+def widget_url(value):
+    match = re.search(r"""(?:^|['"])(https://csy\.ticketland\.ru/iframe-direct-sale/[\w-]+/?)(?=['"]|$)""", value)
+    return match[1] if match else ''
+
+
+def ticketland_widget(page, url, entries, start, names):
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(page, 'html.parser')
+    # Виджет может указывать каноническую страницу конкретного показа из фида.
+    canonical = soup.select_one('link[rel="canonical"][href]')
+    if canonical:
+        direct = canonical['href'].rstrip('/')
+        linked = {price for _, price in entries if price.url.rstrip('/') == direct}
+        if len(linked) == 1:
+            return linked.pop()
+
+    offers = []
+    matched_urls = set()
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(script.get_text())
+        except ValueError:
+            continue
+        for event in _walk(data):
+            if (not str(event.get('@type', '')).endswith('Event')
+                    or session_minute(event.get('startDate')) != start
+                    or not names.intersection(title_keys(event.get('name') or ''))):
+                continue
+            status = event.get('eventStatus', '')
+            if status and not status.endswith('EventScheduled'):
+                continue
+            target = event.get('url') or ''
+            if not isinstance(target, str):
+                continue
+            if target and target.rstrip('/') != url.rstrip('/') and not (
+                    urlsplit(target).scheme == 'https' and urlsplit(target).netloc == 'csy.ticketland.ru'
+                    and TICKETLAND_SESSION_PATH.fullmatch(urlsplit(target).path)):
+                continue
+            matched_urls.add(target.rstrip('/'))
+            if len(matched_urls) > 1:
+                return None
+            items = event.get('offers', [])
+            offers.extend(items if isinstance(items, list) else [items])
+    if offers_sold_out(offers):
+        return SessionPrice(None, None, url, sold_out=True)
+    amounts = []
+    for offer in offers:
+        if not isinstance(offer, dict):
+            return None
+        availability = str(offer.get('availability', '')).rsplit('/', 1)[-1]
+        if availability in ('SoldOut', 'OutOfStock'):
+            continue
+        if availability not in ('InStock', 'LimitedAvailability') or offer.get('priceCurrency') != 'RUB':
+            return None
+        low = amount(offer.get('lowPrice', offer.get('price')))
+        high = amount(offer.get('highPrice', offer.get('price')))
+        if low is None or high is None or low > high:
+            return None
+        amounts.extend((low, high))
+    return SessionPrice(min(amounts), max(amounts), url) if amounts else None
+
+
 def add_ticketland_prices(records, log):
     sessions = [record for record in records if record.get('ticketland')
                 and not record.get('sold_out') and len(record['times']) == 1]
@@ -127,6 +189,7 @@ def add_ticketland_prices(records, log):
     if not requested:
         return
     request = Request(TICKETLAND_FEED, headers={'User-Agent': UA})
+    feed_failed = False
     for attempt in range(2):
         try:
             with urlopen(request, timeout=60) as stream:
@@ -137,21 +200,34 @@ def add_ticketland_prices(records, log):
         except (OSError, ValueError, ET.ParseError, IncompleteRead, StopIteration) as error:
             log(f'  ! Ticketland, попытка {attempt + 1}: {error}')
     else:
-        for record in sessions:
-            record['price_issue'] = 'цена не проверена: фид Ticketland недоступен'
-        return
+        prices = {}
+        feed_failed = True
 
     confirmed = sold_out = 0
+    widget_pages = {}
     for record in sessions:
         start = scheduled_minute(record['d'], record['times'][0])
         names = title_keys(record['title'], record['original_title'])
-        price = find_ticketland_price(prices.get(start, ()), names)
+        entries = prices.get(start, ())
+        price = find_ticketland_price(entries, names)
+        url = widget_url(record.get('widget_url', ''))
+        if price is None and url:
+            if url not in widget_pages:
+                try:
+                    widget_pages[url] = fetch(url, timeout=8, retries=0)
+                except (ValueError, OSError, IncompleteRead) as error:
+                    widget_pages[url] = ''
+                    log(f'  ! Виджет Ticketland {url}: {error}')
+            if widget_pages[url]:
+                price = ticketland_widget(widget_pages[url], url, entries, start, names)
         if price and price.sold_out:
             record['sold_out'] = True
             sold_out += 1
         elif price:
             record.update(price=price.text, price_url=price.url)
             confirmed += 1
+        elif feed_failed:
+            record['price_issue'] = 'цена не проверена: фид Ticketland недоступен'
         else:
             record['price_issue'] = 'цена не проверена: в Ticketland нет однозначного совпадения по сеансу'
     log(f'  Ticketland: цены подтверждены для {confirmed} из {len(sessions)} сеансов с виджетом, '

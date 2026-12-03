@@ -141,6 +141,7 @@ tr.flagged td{background:var(--warn)}
   .event-editor form{padding:1rem}
   .editor-fields{grid-template-columns:1fr}
 }
+#review-reasons label,#review-checks>label{display:block;margin:.5rem 0} #review-sections{display:block;width:100%;margin:.3rem 0} #review-checks{border:1px solid var(--line);border-radius:.5rem} [hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -193,6 +194,8 @@ tr.flagged td{background:var(--warn)}
           <p id="review-summary" class="review-summary" role="status"></p>
           <p id="review-hint" class="review-hint"></p>
         </div>
+        <button type="button" class="button secondary" id="review-mode" hidden>Открыть карточки отчёта</button>
+        <button type="button" class="button primary" id="download-reviewed" hidden>Скачать подтверждённые в CSV</button>
         <button type="button" class="button primary" id="download-csv">Скачать CSV</button>
       </div>
       <div class="filters">
@@ -239,11 +242,16 @@ tr.flagged td{background:var(--warn)}
         <label>Код площадки в Битриксе<input name="placeCode"></label>
         <label>Цена<input name="price" placeholder="Например, от 500 руб."></label>
       </div>
+      <fieldset id="review-checks" hidden><legend>Проверка перед импортом</legend>
+        <label>Разделы афиши<select id="review-sections" multiple size="5"></select></label>
+        <div id="review-reasons"></div>
+      </fieldset>
       <p id="editor-error" class="error" role="alert" hidden></p>
       <div class="editor-actions">
         <button type="button" id="undo-event" class="text-button" hidden>Сбросить правки карточки</button>
         <button type="button" id="cancel-edit" class="button secondary">Отмена</button>
         <button type="submit" class="button primary">Сохранить правки</button>
+        <button type="submit" id="approve-event" class="button primary" hidden>Подтвердить для CSV</button>
         <button type="submit" id="confirm-schedule" class="button secondary" hidden>Подтвердить расписание</button>
       </div>
     </form>
@@ -546,6 +554,62 @@ const previewData = (() => {
     return lines.join('\r\n') + '\r\n';
   }
 
+  const sectionNames = ['Спорт', 'Детям', 'Культура', 'Выставки', 'Мастер-классы', 'Лекции',
+    'Концерты', 'Ближайшие выходные', 'Московская набережная', 'Must Visit'];
+
+  function validateReviewed(event, report, csvEvents = []) {
+    if (!event.xml || !event.code || !event.title.trim() || !formatDate(event.startValue))
+      throw new Error('Для импорта нужны название, начало, внешний и символьный коды.');
+    const end = formatDate(event.endValue);
+    if (end && (dateKey(end) < event.start || (dateKey(end) === event.start && end.includes(' ')
+        && event.startValue.includes(' ') && end.split(' ')[1] < formatDate(event.startValue).split(' ')[1])))
+      throw new Error('Окончание раньше начала события.');
+    if (report.events.some(other => other.index !== event.index && (other.xml === event.xml || other.code === event.code))
+        || csvEvents.some(other => other.xml === event.xml || other.code === event.code))
+      throw new Error('Такой внешний или символьный код уже есть в другой строке.');
+    if (!event.price || !/(?:бесплатн|вход свободный|\d[\d\s.,–—-]*(?:руб|₽))/i.test(event.price))
+      throw new Error('Укажите подтверждённую цену в рублях или бесплатный вход.');
+    if (!event.placeCode && !event.placeText) throw new Error('Укажите площадку.');
+    if (!event.placeCode && event.flags.some(f => f.includes('адрес площадки')) && !event.placeText.includes('('))
+      throw new Error('Впишите адрес площадки в скобках.');
+    if (!event.whenValue || !/(?:^|\D)(?:[01]?\d|2[0-3])[:.][0-5]\d(?!\d)/.test(event.whenValue))
+      throw new Error('Укажите подтверждённое время в расписании.');
+    const actual = simpleSchedule(event.whenValue);
+    if (actual && actual !== simpleSchedule(dateText(event.startValue)))
+      throw new Error('Дата и время на карточке должны совпадать с началом события.');
+    if (!event.sections?.length || event.sections.some(s => !sectionNames.includes(s)))
+      throw new Error('Выберите разделы афиши.');
+  }
+
+  function writeReviewed(report, csvEvents = []) {
+    const schema = report.data.columns || ['IE_XML_ID','IE_NAME','IE_ID','IE_ACTIVE','IE_ACTIVE_FROM',
+      'IE_ACTIVE_TO','IE_CODE','IP_PROP20','IP_PROP28','IP_PROP27','IP_PROP18','IP_PROP17','IP_PROP43',
+      'IP_PROP53','IP_PROP19','IP_PROP44','IP_PROP47','IP_PROP46'];
+    const headers = schema.filter(key => key !== 'IC_GROUP0');
+    const required = ['IE_XML_ID','IE_NAME','IE_ACTIVE','IE_CODE','IE_ACTIVE_FROM','IE_ACTIVE_TO',
+      'IP_PROP19','IP_PROP17','IP_PROP43','IP_PROP28'];
+    if (required.some(key => !headers.includes(key)) || new Set(headers).size !== headers.length)
+      throw new Error('В отчёте некорректный список колонок для импорта.');
+    const rows = [];
+    let width = report.data.columns ? schema.length - headers.length :
+      report.data.events.reduce((n, item) => item.flags.length ? n : Math.max(n, item.sections?.length || 0), 1);
+    for (const base of report.data.events) {
+      if (!base.flags.length || !report.approved.has(base.index) || report.skipped.has(base.index)) continue;
+      if (report.scheduleWarnings.has(base.index)) throw new Error('Проверьте расписание перед выгрузкой.');
+      const item = applyChanges(base, report.edits.get(base.index));
+      validateReviewed(item, report.data, csvEvents);
+      const place = item.placeText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const fields = {IE_XML_ID: item.xml, IE_NAME: item.title, IE_ACTIVE: 'Y', IE_CODE: item.code,
+        IE_ACTIVE_FROM: formatDate(item.startValue), IE_ACTIVE_TO: formatDate(item.endValue),
+        IP_PROP20: 'Нет', IP_PROP28: item.whenValue, IP_PROP17: item.placeCode,
+        IP_PROP43: place ? '[HTML]' + place : '', IP_PROP19: item.price};
+      rows.push([...headers.map(key => fields[key] || ''), ...item.sections]);
+      width = Math.max(width, item.sections.length);
+    }
+    if (!rows.length) throw new Error('Подтвердите хотя бы одну карточку.');
+    return writeCSV({headers: [...headers, ...Array(width).fill('IC_GROUP0')], rows}, new Map(), new Set());
+  }
+
   function yellow(cell) {
     const fill = cell.fill;
     if (!fill || fill.type !== 'pattern' || fill.pattern === 'none') return false;
@@ -597,13 +661,14 @@ const previewData = (() => {
       const sections = date('Разделы Битрикса') == null ? null : read('Разделы Битрикса').split(' | ').filter(Boolean);
       const reason = read('Проверить');
       const reportDate = value => value instanceof Date
-        ? value.toISOString().slice(0, 10).split('-').reverse().join('.') : value || '';
+        ? value.toISOString().slice(0, 10).split('-').reverse().join('.') + ' ' + value.toISOString().slice(11, 19) : value || '';
       return {
         title, start: dateKey(date('Начало')), end: dateKey(date('Окончание')),
         when: read('Дата/время (текст)') || dateText(date('Начало')),
         venue: cleanVenue(read('Площадка')), placeCode: read('Код площадки'),
         startValue: reportDate(date('Начало')), endValue: reportDate(date('Окончание')),
-        whenValue: read('Дата/время (текст)'), placeText: cleanVenue(read('Площадка')),
+        whenValue: read('Дата/время (текст)'), placeText: read('Код площадки') ? '' : cleanVenue(read('Площадка')),
+        sourceURL: read('Ссылка'),
         price: read('Цена'), sections, category: sections ? sections[0] : categoryFor(title, category), categoryLabel: category,
         xml: read('Внешний код'), code: read('Символьный код'), id: '',
         flags: reason ? reason.split(/\s*;\s*/).filter(Boolean) : highlighted ? ['Жёлтая строка в отчёте'] : []
@@ -618,7 +683,9 @@ const previewData = (() => {
         reason: read('Решение'), highlighted
       };
     });
-    return {events, changes};
+    const schema = workbook.getWorksheet('Колонки импорта');
+    const columns = schema?.getRow(1).values.slice(1).map(key => String(key).trim());
+    return {events, changes, columns};
   }
 
   function uniqueIndex(events, key) {
@@ -669,7 +736,7 @@ const previewData = (() => {
     ['Читаем зимние сказки', '2026-12-12', '12 декабря, 12:00', 'Национальная библиотека Чувашии', 'Бесплатно', 'Детям']
   ].map(([title, start, when, venue, price, category]) => ({title, start, when, venue, price, category, flags: []}));
 
-  return {readCSV, readXLSX, joinEvents, monthLabel, editFields, scheduleIssue, simpleSchedule, applyChanges, writeCSV, demo};
+  return {readCSV, readXLSX, joinEvents, monthLabel, editFields, scheduleIssue, simpleSchedule, applyChanges, writeCSV, writeReviewed, validateReviewed, sectionNames, demo};
 })();
 if (typeof module !== 'undefined') module.exports = previewData;
 
@@ -737,7 +804,7 @@ const get = id => document.getElementById(id);
 const filterNames = ['Все', 'Ближайшие выходные', 'Спорт', 'Детям', 'Культура', 'Выставки', 'Мастер-классы', 'Лекции', 'Концерты'];
 const pageSize = 36;
 const state = {csv: null, report: null, category: 'Все', month: '', warning: false,
-  limit: pageSize, showChanges: false, showSkipped: false};
+  limit: pageSize, showChanges: false, showSkipped: false, reportMode: false};
 const latestLoad = {csv: 0, xlsx: 0};
 const editor = get('event-editor');
 const form = get('edit-form');
@@ -784,6 +851,7 @@ function card(event, base, review) {
     const skipped = review.skipped.has(base.index);
     const actions = node('div', 'card-actions');
     const statuses = node('div', 'card-status');
+    if (review.approved?.has(base.index)) statuses.append(node('span', 'mode-label', 'Подтверждено для CSV'));
     if (skipped) statuses.append(node('span', 'mode-label skipped-label', 'Пропущено'));
     if (review.edits.has(base.index)) statuses.append(node('span', 'mode-label', 'Изменено'));
     if (statuses.childElementCount) article.append(statuses);
@@ -794,7 +862,10 @@ function card(event, base, review) {
     skip.type = 'button';
     skip.addEventListener('click', () => {
       if (skipped) review.skipped.delete(base.index);
-      else review.skipped.add(base.index);
+      else {
+        review.skipped.add(base.index);
+        review.approved?.delete(base.index);
+      }
       updateView();
       focusEvent(base.index, '.skip-event');
     });
@@ -810,16 +881,43 @@ function focusEvent(index, control) {
 
 function openEditor(base, current, review) {
   editTarget = {base, current, review};
-  for (const input of form.querySelectorAll('input')) input.value = current[input.name];
+  for (const input of form.querySelectorAll('.editor-fields input')) input.value = current[input.name];
   get('editor-subtitle').textContent = base.title || 'Без названия';
   get('editor-error').hidden = true;
   get('undo-event').hidden = !review.edits.has(base.index);
   get('confirm-schedule').hidden = !review.scheduleWarnings.has(base.index) || !!previewData.simpleSchedule(current.whenValue);
+  const eligible = review === state.report && base.flags.length && !review.skipped.has(base.index);
+  get('review-checks').hidden = get('approve-event').hidden = !eligible;
+  if (eligible) {
+    get('review-sections').replaceChildren(...previewData.sectionNames.map(name =>
+      new Option(name, name, false, current.sections?.includes(name))));
+    const reasons = get('review-reasons');
+    reasons.replaceChildren();
+    if (/^https?:\/\//i.test(base.sourceURL || '')) {
+      const link = node('a', '', 'Открыть источник');
+      link.href = base.sourceURL;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      reasons.append(link);
+    }
+    for (const flag of base.flags) {
+      const label = node('label');
+      const box = node('input');
+      box.type = 'checkbox';
+      box.checked = review.approved.has(base.index);
+      label.append(box, document.createTextNode(' ' + flag));
+      reasons.append(label);
+    }
+  }
   editor.showModal();
 }
 
-function finishEdit(changes, warning = '') {
+function finishEdit(changes, warning = '', approve = false) {
   const {base, review} = editTarget;
+  if (review.approved) {
+    if (approve) review.approved.add(base.index);
+    else review.approved.delete(base.index);
+  }
   if (warning) review.scheduleWarnings.set(base.index, warning);
   else review.scheduleWarnings.delete(base.index);
   if (Object.keys(changes).length) review.edits.set(base.index, changes);
@@ -875,9 +973,9 @@ function monthKeys(event) {
 }
 
 function updateView() {
-  const csv = state.csv?.events;
+  const csv = state.reportMode ? null : state.csv?.events;
   const report = state.report?.data;
-  const review = state.csv || state.report;
+  const review = csv ? state.csv : state.report;
   const demo = !csv && !report;
   const joined = demo ? {events: previewData.demo, unmatched: 0} : previewData.joinEvents(csv, report);
   const skipped = review?.skipped.size || 0;
@@ -885,15 +983,24 @@ function updateView() {
   const data = joined.events
     .filter(event => !review || review.skipped.has(event.index) === state.showSkipped)
     .map(base => ({base, view: previewData.applyChanges(base, review?.edits.get(base.index), review?.scheduleWarnings.get(base.index))}));
+  for (const entry of data) {
+    if (review?.approved?.has(entry.base.index)) entry.view = {...entry.view, flags: []};
+  }
   const warnings = data.filter(item => item.view.flags.length).length;
   const months = [...new Set(data.flatMap(item => monthKeys(item.view)))].sort();
   get('review-bar').hidden = !review;
   get('review-summary').textContent = review
     ? 'Изменено: ' + review.edits.size + ' · Пропущено: ' + skipped : '';
   get('review-hint').textContent = csv ? 'Правки и пропуски сохраняются в скачанном CSV.'
-    : 'Правки видны в этой вкладке. Для выгрузки загрузите исходный CSV.';
+    : 'Откройте жёлтую карточку, проверьте замечания и нажмите «Подтвердить для CSV».';
+  get('review-mode').hidden = !(state.report && state.csv);
+  get('review-mode').textContent = state.reportMode ? 'Вернуться к исходному CSV' : 'Открыть карточки отчёта';
+  const approved = state.report?.approved.size || 0;
+  get('download-reviewed').hidden = !report || !!csv;
+  get('download-reviewed').disabled = !approved;
+  get('download-reviewed').textContent = 'Скачать подтверждённые в CSV (' + approved + ')';
   const checkSchedule = review && [...review.scheduleWarnings.keys()].some(index => !review.skipped.has(index));
-  if (checkSchedule) {
+  if (csv && checkSchedule) {
     get('review-hint').textContent = 'Чтобы скачать CSV, проверьте расписание в отмеченных карточках или пропустите их.';
   }
   get('download-csv').hidden = !csv;
@@ -958,10 +1065,11 @@ async function openFile(file, type) {
     const parsed = type === 'csv' ? previewData.readCSV(buffer) : await previewData.readXLSX(buffer, window.ExcelJS);
     if (request !== latestLoad[type]) return;
     if (type === 'csv') {
+      state.reportMode = false;
       state.csv = {...parsed, name: file.name, edits: new Map(), skipped: new Set(), scheduleWarnings: new Map()};
       get('csv-status').textContent = file.name + ' · ' + parsed.events.length + ' событий';
     } else {
-      state.report = {data: parsed, edits: new Map(), skipped: new Set(), scheduleWarnings: new Map()};
+      state.report = {data: parsed, approved: new Set(), edits: new Map(), skipped: new Set(), scheduleWarnings: new Map()};
       get('xlsx-status').textContent = file.name;
       state.showChanges = !parsed.events.length;
     }
@@ -1017,6 +1125,7 @@ get('reset-files').addEventListener('click', () => {
     latestLoad[type]++;
     get(type + '-button').disabled = false;
   }
+  state.reportMode = false;
   state.csv = state.report = null;
   state.showChanges = false;
   state.showSkipped = false;
@@ -1041,16 +1150,31 @@ get('skipped-view').addEventListener('click', () => {
   resetFilters();
   updateView();
 });
-get('download-csv').addEventListener('click', () => {
-  const csv = state.csv;
-  if (!csv || csv.skipped.size >= csv.events.length) return;
-  const output = previewData.writeCSV(csv, csv.edits, csv.skipped);
+function downloadFile(output, filename) {
   const url = URL.createObjectURL(new Blob([output], {type: 'text/csv;charset=utf-8'}));
   const link = node('a');
   link.href = url;
-  link.download = csv.name.replace(/\.csv$/i, '') + '_reviewed.csv';
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+get('review-mode').addEventListener('click', () => {
+  state.reportMode = !state.reportMode;
+  state.showSkipped = false;
+  resetFilters();
+  updateView();
+});
+get('download-reviewed').addEventListener('click', () => {
+  try {
+    downloadFile(previewData.writeReviewed(state.report, state.csv?.events), 'import_new_events_confirmed.csv');
+    setError('');
+  } catch (error) { setError(error.message); }
+});
+get('download-csv').addEventListener('click', () => {
+  const csv = state.csv;
+  if (!csv || csv.skipped.size >= csv.events.length) return;
+  downloadFile(previewData.writeCSV(csv, csv.edits, csv.skipped), csv.name.replace(/\.csv$/i, '') + '_reviewed.csv');
 });
 for (const id of ['close-editor', 'cancel-edit']) get(id).addEventListener('click', () => editor.close());
 get('undo-event').addEventListener('click', () => finishEdit({}));
@@ -1065,7 +1189,19 @@ form.addEventListener('submit', event => {
     for (const key of Object.keys(changes)) if (changes[key] === base[key]) delete changes[key];
     const warning = previewData.scheduleIssue(base, changes, delta, review.scheduleWarnings.get(base.index),
       event.submitter === get('confirm-schedule'));
-    finishEdit(changes, warning);
+    const approve = event.submitter === get('approve-event');
+    if (!get('review-checks').hidden) {
+      const selected = Array.from(get('review-sections').selectedOptions, option => option.value);
+      if (selected.join('|') !== (base.sections || []).join('|')) changes.sections = selected;
+      else delete changes.sections;
+    }
+    if (approve) {
+      if (get('review-reasons').querySelector('input:not(:checked)'))
+        throw new Error('Проверьте и отметьте каждое замечание из отчёта.');
+      if (warning) throw new Error(warning);
+      previewData.validateReviewed(previewData.applyChanges(base, changes), review.data, state.csv?.events);
+    }
+    finishEdit(changes, warning, approve);
   } catch (error) {
     const message = get('editor-error');
     message.textContent = error.message;

@@ -9,7 +9,7 @@ from urllib.request import HTTPCookieProcessor, build_opener
 
 from parsers import MONTHS_GEN, MONTHS_NOM, fetch, offers_sold_out, sold_out_notice, sp, year_for
 from compare import price_of
-from ticket_prices import add_quicktickets_price, add_ticketland_prices, quicktickets_url, title_keys
+from ticket_prices import add_quicktickets_price, add_ticketland_prices, quicktickets_url, title_keys, widget_url
 
 TIME = re.compile(r'\b([01]?\d|2[0-3])[:.]([0-5]\d)\b')
 PUPPET_TICKETS_URL = 'https://quicktickets.ru/cheboksary-teatr-kukol'
@@ -175,7 +175,7 @@ def parse_maiteatr(url, today, log):
     return events
 
 
-def parse_chuvdram(url, today, log):
+def parse_chuvdram(url, today, log, failed_months=None):
     opener = build_opener(HTTPCookieProcessor(CookieJar()))
     index = document(fetch(url, opener=opener))
     pages = {}
@@ -188,7 +188,11 @@ def parse_chuvdram(url, today, log):
     for month, page_url in pages.items():
         try:
             page = document(fetch(page_url, opener=opener))
+            if not page.select_one('main .e-parent'):
+                raise ValueError('нет разметки расписания')
         except Exception as exc:
+            if failed_months is not None:
+                failed_months.append(f'{month} ({page_url}): {exc}')
             log(f'  ! не загрузилось {page_url}: {exc}')
             continue
         current = None
@@ -220,8 +224,10 @@ def parse_chuvdram(url, today, log):
             if russian:
                 title = russian[1]
             record = event(day, title, clock, '', urljoin(page_url, link['href']) if link else page_url, kind)
-            button = row.select_one('button.tl_button[onclick*="https://csy.ticketland.ru/iframe-direct-sale/"]')
-            record.update(session_priced=True, ticketland=bool(button), original_title=original_title, sold_out=sold_out)
+            targets = {link for button in row.select('button[onclick], a[href]')
+                       if (link := widget_url(button.get('onclick', '') or button.get('href', '')))}
+            record['widget_url'] = next(iter(targets)) if len(targets) == 1 else ''
+            record.update(session_priced=True, ticketland=bool(targets), original_title=original_title, sold_out=sold_out)
             events.append(record)
     add_ticketland_prices(events, log)
     return events

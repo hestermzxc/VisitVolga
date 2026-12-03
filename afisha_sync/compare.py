@@ -367,7 +367,7 @@ def unique_code(base, digest, reserved):
     return code
 
 
-def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, same_events=None, venue_aliases=None, confirmed_venues=None):
+def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, same_events=None, venue_aliases=None, confirmed_venues=None, announcement_detail=None):
     """
     rows     — строки выгрузки сайта (csv.DictReader)
     a21      — dict(ann, theatre) от afisha21 или None
@@ -574,6 +574,16 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
             elif rng:
                 times = [f'{int(rng.group(1))}.{rng.group(2)}']
             price, swapped = fix_price(price_of(a['intro']))
+            if announcement_detail and (not price or not times):
+                days = set(dates) or {d1 + dt.timedelta(days=i) for i in range((d2-d1).days + 1)}
+                detail_price, detail_clock = announcement_detail(a, days, times)
+                if not price and not FREE.search(a['intro']) and not TARIFF.search(a['intro']):
+                    price, swapped = fix_price(detail_price)
+                    if price:
+                        full += f' | Полная карточка: {price}'
+                if not times and detail_clock:
+                    times = [detail_clock]
+                    full += f' | Начало по полной карточке: {detail_clock}'
             if not price and FREE.search(a['intro']):
                 flags.append('уточнить условия бесплатного входа и платных тарифов')
             if swapped: flags.append('цена в источнике была перевёрнута — исправлено')

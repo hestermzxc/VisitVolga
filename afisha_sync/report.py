@@ -81,14 +81,20 @@ def build_updates(res, site, reject, force):
     return ch_rows, upd
 
 
-def write_import_csv(path, header, data, include_sections=False):
-    # Все привязки ведут на один уровень. IC_GROUP1 создал бы подраздел.
+def import_columns(header, data, include_sections):
     fields = [key for key in header if not key.startswith('IC_')]
     width = max((len(row.get('_import_sections', ())) for row in data), default=0)
-    width = max(width, int(include_sections))
+    return fields + ['IC_GROUP0'] * max(width, int(include_sections))
+
+
+def write_import_csv(path, header, data, include_sections=False):
+    # Все привязки ведут на один уровень. IC_GROUP1 создал бы подраздел.
+    columns = import_columns(header, data, include_sections)
+    fields = [key for key in columns if key != 'IC_GROUP0']
+    width = len(columns) - len(fields)
     with open(path, 'w', encoding='utf-8', newline='') as stream:
         writer = csv.writer(stream, delimiter=';', lineterminator='\n')
-        writer.writerow(fields + ['IC_GROUP0'] * width)
+        writer.writerow(columns)
         for row in data:
             sections = row.get('_import_sections', [])
             writer.writerow([row.get(key, '') for key in fields] + sections + [''] * (width - len(sections)))
@@ -169,6 +175,9 @@ def write(res, rows, header, reject, force, out_dir, sources_log, incomplete=Fal
           res['sold_out_rows'], [16, 12, 46, 60])
 
     xlsx = os.path.join(out_dir, 'afisha_sverka.xlsx')
+    schema = wb.create_sheet('Колонки импорта')
+    schema.append(import_columns(header, imp, True))
+    schema.sheet_state = 'hidden'
     wb.save(xlsx)
 
     write_import_csv(os.path.join(out_dir, 'import_updates_now.csv'), header, upd_now)

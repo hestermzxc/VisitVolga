@@ -312,7 +312,8 @@ class ReconciliationTests(unittest.TestCase):
                     @classmethod
                     def today(cls):
                         return TODAY
-                with patch.object(parsers, 'fetch', side_effect=pages), patch.object(dt, 'date', RunDate), \
+                with patch('announcement_details.fetch', side_effect=OSError('offline')), \
+                     patch.object(parsers, 'fetch', side_effect=pages), patch.object(dt, 'date', RunDate), \
                      patch.object(sys, 'argv', ['afisha_sync.py', str(cfg)]), patch.object(afisha_sync, 'log'):
                     afisha_sync.main()
                 folder = base / ('sverka_' + TODAY.isoformat() + '_partial_01')

@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 import argparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import parsers, compare, report, venue_review
+import parsers, compare, report, venue_review, announcement_details
 from theatre_sources import THEATRE_PARSERS
 
 if hasattr(sys.stdout, 'reconfigure'):
@@ -146,7 +146,11 @@ def main():
             else:
                 fn = (parsers.parse_rusdram if s['type'] == 'rusdram21'
                       else THEATRE_PARSERS.get(s['type'], parsers.parse_jsonld))
-                ev = fn(s['url'], today, log)
+                failed_months = []
+                if s['type'] == 'chuvdram':
+                    ev = fn(s['url'], today, log, failed_months=failed_months)
+                else:
+                    ev = fn(s['url'], today, log)
                 if not ev:
                     incomplete = True
                     info = ('событий не найдено — вероятно, афиша подгружается скриптом/виджетом (например, Radario) '
@@ -163,6 +167,9 @@ def main():
                             info += '; фид Ticketland недоступен после повторной загрузки'
                         confirmed = sum(bool(e['price']) for e in priced_sessions)
                         info += f'; цены получены для {confirmed} из {len(priced_sessions)} сеансов'
+                if failed_months:
+                    incomplete = True
+                    info += '. Не загружены месяцы: ' + ' | '.join(failed_months)
         except Exception as e:
             incomplete = True
             info = f'ошибка: {e}'
@@ -170,7 +177,8 @@ def main():
         sources_log.append((s['name'], info))
 
     log('\nСверка...')
-    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'], cfg['same_events'], cfg['venue_aliases'], cfg['confirmed_venues'])
+    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'], cfg['same_events'], cfg['venue_aliases'], cfg['confirmed_venues'],
+                      lambda ann, days, times: announcement_details.supplement(ann, days, times, log))
     out_dir, summary = report.publish(res, rows, header, cfg['reject'], cfg['force'], cfg['output'], today, sources_log, incomplete)
     if incomplete:
         log('Часть источников недоступна. Подробности на листе «Сводка».')

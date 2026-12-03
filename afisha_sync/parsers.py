@@ -24,7 +24,8 @@ def fetch(url, timeout=30, retries=2, opener=None):
             return raw.decode(m.group(1) if m else 'utf-8', 'replace')
         except Exception as e:  # сеть/таймаут — повторяем
             last = e
-            time.sleep(2)
+            if i < retries:
+                time.sleep(2)
     raise last
 
 

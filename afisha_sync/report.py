@@ -1,5 +1,7 @@
 """Отчёт Excel и CSV-файлы для импорта в Битрикс."""
-import csv, re, collections, os
+import csv, re, collections, errno, os, tempfile
+from pathlib import Path
+import venue_review, xml_plan
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, PatternFill
 from openpyxl.utils import get_column_letter
@@ -92,15 +94,17 @@ def write_import_csv(path, header, data, include_sections=False):
             writer.writerow([row.get(key, '') for key in fields] + sections + [''] * (width - len(sections)))
 
 
-def write(res, rows, header, reject, force, out_dir, sources_log):
+def write(res, rows, header, reject, force, out_dir, sources_log, incomplete=False):
     os.makedirs(out_dir, exist_ok=True)
     site = {r['IE_ID']: r for r in rows}
-    xc = collections.Counter(r['IE_XML_ID'] for r in rows)
-    dup_xml = sum(1 for r in rows if xc[r['IE_XML_ID']] > 1)
-
+    groups = xml_plan.build(site.values(), (n['row']['IE_XML_ID'] for n in res['new']))
+    targets = {m['id']: m['target'] for group in groups for m in group['members']}
+    plan_rows = [[m['id'], group['old'], m['target']] for group in groups for m in group['members']
+                 if m['target'] != group['old']]
+    dup_xml = len(targets)
     ch_rows, upd = build_updates(res, site, reject, force)
-    upd_now = [r for r in upd if xc[r['IE_XML_ID']] == 1]
-    upd_fix = [dict(r, IE_XML_ID=r['IE_ID']) for r in upd if xc[r['IE_XML_ID']] > 1]
+    upd_now = [r for r in upd if r['IE_ID'] not in targets]
+    upd_fix = [dict(r, IE_XML_ID=targets[r['IE_ID']]) for r in upd if r['IE_ID'] in targets]
     now_ids, fix_ids = {r['IE_ID'] for r in upd_now}, {r['IE_ID'] for r in upd_fix}
     for row in ch_rows:
         eid = str(row[0])
@@ -119,7 +123,7 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
     new_for_review = len(new_rows) - len(imp)
     wb = Workbook(); ws0 = wb.active; ws0.title = 'Сводка'
     summary = [
-        ('Сверка афиши', ''),
+        ('Сверка афиши', 'Часть источников недоступна' if incomplete else 'Полная'),
         ('', ''),
         ('Совпадают, без изменений', res['same']),
         ('Существующие события к обновлению', f'{len(upd)} ({len(upd_now)} — сразу, {len(upd_fix)} — после fix_xml_id.php)'),
@@ -131,9 +135,7 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
         ('', ''),
         ('Порядок загрузки', ''),
         ('1. import_updates_now.csv', f'{len(upd_now)} элементов с уникальным внешним кодом — можно импортировать сразу'),
-        ('2. fix_xml_id.php', f'на сайте {dup_xml} элементов делят внешний код (IE_XML_ID) с другими (копии наследуют код оригинала). '
-                              'Импорт ищет элементы по этому коду, поэтому сначала скрипт ставит XML_ID = ID. '
-                              'После одного запуска шаг больше не нужен.' if dup_xml else 'не нужен — все внешние коды уникальны'),
+        ('2. fix_xml_id.php', f'Проблемных ключей у {dup_xml} элементов. Запланировано замен: {len(plan_rows)}. См. лист «План XML_ID».' if dup_xml else 'не нужен — все внешние коды уникальны'),
         ('3. import_updates_after_fix.csv', f'{len(upd_fix)} элементов — только после шага 2'),
         ('4. import_new_events.csv', f'Готовы к импорту: {len(imp)}. Остались на проверке: {new_for_review} (лист «Новые»).'),
         ('Настройка импорта', 'Контент → Инфоблоки → Импорт CSV; разделитель «;», UTF-8. '
@@ -157,14 +159,17 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
           [[int(m['id']), m['name'], m['date'], m['when'], m['venue'], m['reason']] for m in res['missing']], [10, 50, 11, 22, 34, 90])
     sheet(wb, 'Пропущено', ['Текст анонса', 'Почему пропущено'], [list(x) for x in res['skipped']], [110, 50])
 
+    sheet(wb, venue_review.SHEET, venue_review.COLUMNS, venue_review.group_venues(res['new']),
+          [38, 12, 72, 35, 18, 50])
+    sheet(wb, 'План XML_ID', ['ID элемента', 'Исходный XML_ID', 'Новый XML_ID'], plan_rows, [18, 34, 34])
+    if groups:
+        xml_plan.write_script(groups, out_dir)
+
     sheet(wb, 'Без билетов', ['Дата', 'Время', 'Площадка', 'Постановка'],
           res['sold_out_rows'], [16, 12, 46, 60])
 
     xlsx = os.path.join(out_dir, 'afisha_sverka.xlsx')
-    try:
-        wb.save(xlsx)
-    except PermissionError:  # файл открыт в Excel
-        xlsx = os.path.join(out_dir, f'afisha_sverka_{os.getpid()}.xlsx'); wb.save(xlsx)
+    wb.save(xlsx)
 
     write_import_csv(os.path.join(out_dir, 'import_updates_now.csv'), header, upd_now)
     write_import_csv(os.path.join(out_dir, 'import_updates_after_fix.csv'), header, upd_fix)
@@ -172,3 +177,28 @@ def write(res, rows, header, reject, force, out_dir, sources_log):
     return dict(xlsx=xlsx, updates_now=len(upd_now), updates_fix=len(upd_fix), new=len(imp), new_for_review=new_for_review, missing=len(res['missing']),
                 same=res['same'], skipped=len(res['skipped']), sold_out=res['sold_out'], ticket_holds=res['ticket_holds'],
                 dup_xml=dup_xml)
+
+
+def publish(res, rows, header, reject, force, output, today, sources_log, incomplete):
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    prefix = f'sverka_{today.isoformat()}'
+    with tempfile.TemporaryDirectory(prefix='.afisha-', dir=output) as temp:
+        bundle = Path(temp) / 'bundle'
+        summary = write(res, rows, header, reject, force, bundle, sources_log, incomplete)
+        number = 1
+        while True:
+            suffix = f'_partial_{number:02}' if incomplete else (f'_{number:02}' if number > 1 else '')
+            dest = output / (prefix + suffix)
+            number += 1
+            if dest.exists():
+                continue
+            try:
+                bundle.rename(dest)
+            except OSError as exc:
+                if exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.EACCES) and dest.exists():
+                    continue
+                raise
+            break
+    summary['xlsx'] = str(dest / 'afisha_sverka.xlsx')
+    return dest, summary

@@ -315,7 +315,7 @@ class ReconciliationTests(unittest.TestCase):
                 with patch.object(parsers, 'fetch', side_effect=pages), patch.object(dt, 'date', RunDate), \
                      patch.object(sys, 'argv', ['afisha_sync.py', str(cfg)]), patch.object(afisha_sync, 'log'):
                     afisha_sync.main()
-                folder = base / ('sverka_' + TODAY.isoformat())
+                folder = base / ('sverka_' + TODAY.isoformat() + '_partial_01')
                 book = load_workbook(folder / 'afisha_sverka.xlsx', read_only=True)
                 try:
                     summary = dict(book['Сводка'].values)['Afisha21']

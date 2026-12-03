@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from html import unescape
 from decimal import Decimal
 from difflib import SequenceMatcher
+from functools import lru_cache
 from parsers import year_for
 from sections import event_sections
 
@@ -366,7 +367,7 @@ def unique_code(base, digest, reserved):
     return code
 
 
-def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, same_events=None, venue_aliases=None):
+def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, same_events=None, venue_aliases=None, confirmed_venues=None):
     """
     rows     — строки выгрузки сайта (csv.DictReader)
     a21      — dict(ann, theatre) от afisha21 или None
@@ -378,6 +379,9 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
     global TODAY
     TODAY = today
     venue_aliases = venue_aliases or {}
+    title_similarity = lru_cache(maxsize=16384)(sim)
+    confirmed = [(re.compile(r'(?<![\w-])' + re.escape(alias) + r'(?![\w-])', re.I), dest)
+                 for alias, dest in (confirmed_venues or {}).items()]
     codes_used = {r['IE_CODE'] for r in rows}
 
     def pdt(s):
@@ -541,6 +545,19 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
                     v2 = find_venue(rest[mm.end():])
                     if v2:
                         v = v2; what = (rest[:mm.start()] + ' ' + v2[3]).strip(); break
+            if not v and confirmed:
+                matches = [(match, dest) for pattern, dest in confirmed
+                           if (match := pattern.search(title))]
+                if not matches:
+                    for loc in re.finditer(r'\b(?:в|во|на|возле)\s+', a['intro'], re.I):
+                        matches.extend((match, dest) for pattern, dest in confirmed
+                                       if (match := pattern.match(a['intro'], loc.end())))
+                if len({dest for _, dest in matches}) == 1:
+                    match, (code, place) = max(matches, key=lambda pair: len(pair[0][0]))
+                    v = (match[0], code, place, '')
+                    # Ведущая площадка отделяется от названия, упоминание внутри фразы сохраняется.
+                    if what.casefold().startswith(match[0].casefold()):
+                        what = what[len(match[0]):].strip() or what
             if v and v[1] == 'qjlO9uTs' and what.startswith('«'): what = 'Концерт ' + what
             if not v: flags.append('площадка не распознана — добавьте её в config.xml')
             what, name_flag = person_title(what.strip(), a['tags'])
@@ -597,7 +614,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
         for s in site:
             if s['r']['IE_ID'] in excluded_ids or not overlaps(c, s): continue
             if venue_strict and not same_venue(c, s): continue
-            value = sim(c['sitename'], s['name'])
+            value = title_similarity(c['sitename'], s['name'])
             if value > score:
                 best, score = [s], value
             elif value == score:
@@ -670,7 +687,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
         for s in site:
             if s['rec'] or s['d'] != c['d1'] or s['d2'] != c['d1']:
                 continue
-            if not same_venue(c, s) or sim(c['sitename'], s['name']) < 0.9:
+            if not same_venue(c, s) or title_similarity(c['sitename'], s['name']) < 0.9:
                 continue
             times = ticket_card_times(s)
             if times and (times.issubset(c['times']) or (allow_partial and times.intersection(c['times']))):
@@ -818,7 +835,7 @@ def run(rows, a21, generic, venues, theatres, vname, today, ticket_holds=None, s
     for s in site:
         if s['r']['IE_ID'] in matched or s['rec']: continue
         sc = s['r']['IP_PROP17']
-        other = sorted((c for c in cand if sim(c['sitename'], s['name']) >= 0.85 and (not sc or not c['code'] or c['code'] == sc)),
+        other = sorted((c for c in cand if (not sc or not c['code'] or c['code'] == sc) and title_similarity(c['sitename'], s['name']) >= 0.85),
                        key=lambda c: abs((c['d1'] - s['d']).days))
         late = sc and sc in coverage and s['d'] > coverage[sc]
         if other:

@@ -3,12 +3,12 @@
 Запуск:  python afisha_sync.py [config.xml]
 Все настройки (ссылки на сайты с афишей, путь к выгрузке, площадки, ручные решения) — в config.xml.
 """
-import csv, os, re, sys, shutil, datetime as dt
+import csv, os, re, sys, datetime as dt
 import xml.etree.ElementTree as ET
-import tempfile
+import argparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import parsers, compare, report
+import parsers, compare, report, venue_review
 from theatre_sources import THEATRE_PARSERS
 
 if hasattr(sys.stdout, 'reconfigure'):
@@ -55,6 +55,7 @@ def load_config(path):
             cfg['venues'].append((p.text.strip(), code, '' if code else place))
         for t in v.findall('theatre'):
             cfg['theatres'][t.text.strip()] = (code, '' if code else place)
+    cfg['confirmed_venues'], _ = venue_review.alias_rules(root)
     for r in root.iter('reject'):
         cfg['reject'][(r.get('id'), r.get('field'))] = (r.text or '').strip()
     for f in root.iter('force'):
@@ -108,7 +109,18 @@ def read_export(stream):
 
 
 def main():
-    cfg_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.xml')
+    cli = argparse.ArgumentParser(description='Сверка афиши VisitVolga')
+    cli.add_argument('config', nargs='?', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.xml'))
+    cli.add_argument('--venues', metavar='ОТЧЁТ.xlsx', help='сохранить подтверждённые площадки в конфиг')
+    args = cli.parse_args()
+    cfg_path = args.config
+    if args.venues:
+        try:
+            count = venue_review.apply_review(args.venues, cfg_path)
+        except (ValueError, OSError) as exc:
+            cli.error(str(exc))
+        log(f'Добавлено вариантов написания: {count}. Конфиг: {cfg_path}')
+        return
     cfg = load_config(cfg_path)
     today = dt.date.today()
     log(f'Конфиг: {cfg_path}\nВыгрузка сайта: {cfg["export"]}')
@@ -147,6 +159,7 @@ def main():
                     priced_sessions = [e for e in ev if e.get('session_priced') and not e.get('sold_out')]
                     if priced_sessions:
                         if any('фид Ticketland недоступен' in e.get('price_issue', '') for e in priced_sessions):
+                            incomplete = True
                             info += '; фид Ticketland недоступен после повторной загрузки'
                         confirmed = sum(bool(e['price']) for e in priced_sessions)
                         info += f'; цены получены для {confirmed} из {len(priced_sessions)} сеансов'
@@ -157,15 +170,10 @@ def main():
         sources_log.append((s['name'], info))
 
     log('\nСверка...')
-    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'], cfg['same_events'], cfg['venue_aliases'])
-    out_dir = os.path.join(cfg['output'], f'sverka_{today.isoformat()}')
-    if incomplete and os.path.isfile(os.path.join(out_dir, 'afisha_sverka.xlsx')):
-        out_dir = tempfile.mkdtemp(prefix=f'sverka_{today.isoformat()}_partial_', dir=cfg['output'])
-        log('Часть источников недоступна. Этот запуск сохранён в отдельной папке.')
-    summary = report.write(res, rows, header, cfg['reject'], cfg['force'], out_dir, sources_log)
-    if summary['dup_xml']:
-        shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fix_xml_id.php'), out_dir)
-
+    res = compare.run(rows, a21, generic, cfg['venues'], cfg['theatres'], cfg['vname'], today, cfg['ticket_holds'], cfg['same_events'], cfg['venue_aliases'], cfg['confirmed_venues'])
+    out_dir, summary = report.publish(res, rows, header, cfg['reject'], cfg['force'], cfg['output'], today, sources_log, incomplete)
+    if incomplete:
+        log('Часть источников недоступна. Подробности на листе «Сводка».')
     log(f"\nГотово: {out_dir}\n"
         f"  совпадают без изменений: {summary['same']}\n"
         f"  обновить сейчас:         {summary['updates_now']}  (import_updates_now.csv)\n"
